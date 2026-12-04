@@ -268,7 +268,7 @@
   }
   function onRowExtra(table, type, row, old) {
     if (table === 'scores' && row && row.user_id) { S.scores.set(row.user_id + ':' + row.game, row); renderLeaderboard(); }
-    if (table === 'member_tags') { if (type === 'DELETE') S.tags.delete(old.id); else if (row && row.id) S.tags.set(row.id, row); refresh(['team']); }
+    if (table === 'member_tags') { if (type === 'DELETE') S.tags.delete(old.id); else if (row && row.id) S.tags.set(row.id, row); refresh(['team', 'chat']); }
   }
   function onOnline(set) { S.online = set; renderChrome(); refresh(['team']); if (S.view === 'chat') renderPeople(); }
   function onTyping(p) {
@@ -583,7 +583,7 @@
   function renderPeople() {
     const box = $('#people'); if (!box) return;
     const list = [...S.profiles.values()].sort((a, b) => (S.online.has(b.id) - S.online.has(a.id)) || a.display_name.localeCompare(b.display_name));
-    box.replaceChildren(h('p', { class: 'lbl', text: 'Crew' }), ...list.map((p) => h('div', { class: 'person' }, headEl(p.id), h('span', null, h('b', { text: p.display_name }), h('small', { text: S.online.has(p.id) ? 'Online' : p.role || 'Offline' })), h('span', { class: 'dot' + (S.online.has(p.id) ? ' on' : '') }))));
+    box.replaceChildren(h('p', { class: 'lbl', text: 'Crew' }), ...list.map((p) => h('div', { class: 'person' }, headEl(p.id), h('span', null, h('b', { text: p.display_name }), h('small', { text: S.online.has(p.id) ? 'Online' : p.role || 'Offline' }), tagChips(p.id, 2)), h('span', { class: 'dot' + (S.online.has(p.id) ? ' on' : '') }))));
   }
   function renderMsgs(first) {
     renderChannels(); renderPeople(); renderTyping(); renderPending();
@@ -603,7 +603,7 @@
       }
       out.push(h('article', { class: 'm' }, headEl(m.user_id),
         h('div', null,
-          h('div', { class: 'm-top' }, h('b', { text: nameOf(m.user_id) }), h('time', { datetime: m.created_at, text: fmtTime(m.created_at) }),
+          h('div', { class: 'm-top' }, h('b', { text: nameOf(m.user_id) }), tagChips(m.user_id), h('time', { datetime: m.created_at, text: fmtTime(m.created_at) }),
             m.user_id === api.me() ? h('button', { class: 'del', type: 'button', text: 'Delete', 'aria-label': 'Delete message', onclick: async (e) => { if (!confirmInline(e.currentTarget, 'Delete this message?')) return; try { await api.deleteMessage(m.id); S.msgs = S.msgs.filter((x) => x.id !== m.id); renderMsgs(); } catch (err) { toast(errText(err), 'err'); } } }) : null),
           m.body ? h('p', { class: 'm-body', text: m.body }) : null, att)));
     }
@@ -690,6 +690,11 @@
     }));
   }
 
+  function tagChips(userId, max = 3) {
+    const tags = [...S.tags.values()].filter((t) => t.user_id === userId).slice(0, max);
+    if (!tags.length) return null;
+    return h('span', { class: 'mtags mini' }, tags.map((t) => h('span', { class: 'mtag mini ' + (TAG_COLORS.some(([c]) => c === t.color) ? t.color : 'blue'), text: t.label })));
+  }
   function tagRow(p) {
     const tags = [...S.tags.values()].filter((t) => t.user_id === p.id);
     const row = h('div', { class: 'mtags' }, tags.map((t) => h('span', { class: 'mtag ' + (TAG_COLORS.some(([c]) => c === t.color) ? t.color : 'blue') }, t.label,

@@ -309,3 +309,7 @@ dialog.modal::backdrop{background:rgba(11,0,90,.45);backdrop-filter:blur(3px)}
 .lb b{font-family:var(--disp);font-style:italic;font-weight:400}
 @media (max-width:1200px){.arcade{grid-template-columns:minmax(0,1fr) 260px}.games{grid-column:1/-1;grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:780px){.arcade{grid-template-columns:minmax(0,1fr)}.dpad{display:grid}}
+
+.mtags.mini{display:inline-flex;gap:4px}
+.person .mtags.mini{display:flex;margin-top:3px}
+.mtag.mini{min-height:18px;padding:0 7px;font-size:10.5px;font-weight:800}
