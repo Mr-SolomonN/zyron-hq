@@ -3,6 +3,6 @@
 // security decides what each signed-in person can do. NEVER paste the
 // "secret" or "service_role" key here.
 window.ZYRON_CONFIG = {
-  supabaseUrl: 'https://YOUR-PROJECT.supabase.co',
-  supabaseKey: 'YOUR-PUBLISHABLE-OR-ANON-KEY'
+  supabaseUrl: 'https://qtqhouqsyzifwxmqgfkd.supabase.co',
+  supabaseKey: 'sb_publishable_lJAaiFF9oMOpniCqFXpKdQ_bNYhMKhy'
 };
