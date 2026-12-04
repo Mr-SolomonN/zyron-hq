@@ -269,3 +269,73 @@ drop policy if exists "members send team presence" on realtime.messages;
 create policy "members send team presence" on realtime.messages
   for insert to authenticated
   with check (public.is_member());
+
+-- ---------------------------------------------------------------------
+-- 8. CREW TAGS: only emails in hq_admins can add or remove tags.
+-- ---------------------------------------------------------------------
+create table if not exists public.hq_admins (email text primary key);
+alter table public.hq_admins enable row level security;
+insert into public.hq_admins (email) values ('mrnyangulu@gmail.com') on conflict do nothing;
+
+create or replace function public.is_tag_admin()
+returns boolean language sql stable security definer set search_path = public as $$
+  select public.is_member() and exists (
+    select 1 from public.hq_admins a where lower(a.email) = lower(coalesce(auth.jwt() ->> 'email', ''))
+  );
+$$;
+revoke all on function public.is_tag_admin() from public, anon;
+grant execute on function public.is_tag_admin() to authenticated;
+
+create table if not exists public.member_tags (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  label text not null check (char_length(btrim(label)) between 1 and 24),
+  color text not null default 'blue' check (color in ('blue', 'red', 'yellow', 'green', 'pink', 'silver')),
+  created_by uuid default auth.uid() references public.profiles (id) on delete set null,
+  created_at timestamptz not null default now()
+);
+create index if not exists member_tags_user on public.member_tags (user_id);
+alter table public.member_tags enable row level security;
+drop policy if exists "members read tags" on public.member_tags;
+create policy "members read tags" on public.member_tags for select to authenticated using (public.is_member());
+drop policy if exists "tag admins add tags" on public.member_tags;
+create policy "tag admins add tags" on public.member_tags for insert to authenticated with check (public.is_tag_admin() and created_by = (select auth.uid()));
+drop policy if exists "tag admins remove tags" on public.member_tags;
+create policy "tag admins remove tags" on public.member_tags for delete to authenticated using (public.is_tag_admin());
+
+-- ---------------------------------------------------------------------
+-- 9. ARCADE HIGH SCORES: one best score per person per game.
+-- ---------------------------------------------------------------------
+create table if not exists public.scores (
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  game text not null check (game in ('stars', 'snake')),
+  best integer not null check (best between 0 and 1000000),
+  updated_at timestamptz not null default now(),
+  primary key (user_id, game)
+);
+alter table public.scores enable row level security;
+drop policy if exists "members read scores" on public.scores;
+create policy "members read scores" on public.scores for select to authenticated using (public.is_member());
+drop policy if exists "members add own score" on public.scores;
+create policy "members add own score" on public.scores for insert to authenticated with check (public.is_member() and user_id = (select auth.uid()));
+drop policy if exists "members update own score" on public.scores;
+create policy "members update own score" on public.scores for update to authenticated using (public.is_member() and user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
+
+create or replace function public.submit_score(p_game text, p_score integer)
+returns integer language sql security invoker set search_path = public as $$
+  insert into public.scores (user_id, game, best) values (auth.uid(), p_game, p_score)
+  on conflict (user_id, game) do update set best = greatest(public.scores.best, excluded.best), updated_at = now()
+  returning best;
+$$;
+revoke all on function public.submit_score(text, integer) from public, anon;
+grant execute on function public.submit_score(text, integer) to authenticated;
+
+do $$
+declare t text;
+begin
+  foreach t in array array['scores', 'member_tags'] loop
+    if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
+      execute format('alter publication supabase_realtime add table public.%I', t);
+    end if;
+  end loop;
+end $$;

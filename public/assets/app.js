@@ -13,7 +13,8 @@
   const STATUSES = [['todo', 'To do'], ['doing', 'In progress'], ['review', 'Review'], ['done', 'Done']];
   const PRIORITIES = [['high', 'High'], ['medium', 'Medium'], ['low', 'Low']];
   const ROLES = ['Creative director', 'Graphic designer', 'Web developer', 'App developer', 'Social media', 'Photo and video', 'Sales and clients', 'Admin and finance', 'Marketing'];
-  const VIEWS = [['board', 'Tasks'], ['chat', 'Chat'], ['files', 'Files'], ['team', 'Crew'], ['me', 'My character']];
+  const VIEWS = [['board', 'Tasks'], ['chat', 'Chat'], ['files', 'Files'], ['team', 'Crew'], ['arcade', 'Arcade'], ['me', 'My character']];
+  const TAG_COLORS = [['blue', 'Blue'], ['red', 'Red'], ['yellow', 'Yellow'], ['green', 'Green'], ['pink', 'Pink'], ['silver', 'Chrome']];
 
   // ---------- helpers ----------
   // Every string passed to h() becomes TEXT, never HTML. Only `svg` takes
@@ -62,6 +63,7 @@
     files: svgIcon('<path d="M4 6a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/>'),
     team: svgIcon('<circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><circle cx="17" cy="9" r="2.5"/><path d="M15.5 14.2c3 .2 5.5 2.6 5.5 5.8"/>'),
     me: svgIcon('<path d="M12 2.5l2.6 6.2 6.6.5-5 4.4 1.6 6.6L12 16.6l-5.8 3.6 1.6-6.6-5-4.4 6.6-.5z"/>'),
+    arcade: svgIcon('<rect x="2.5" y="7" width="19" height="11" rx="5.5"/><path d="M7 10.5v4M5 12.5h4"/><circle cx="15.5" cy="11.5" r="1"/><circle cx="18" cy="13.5" r="1"/>'),
     clip: svgIcon('<path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7-7L13 4.5a3.4 3.4 0 0 1 4.8 4.8l-8.3 8.3a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6"/>'),
     plus: svgIcon('<path d="M12 5v14M5 12h14"/>'),
     send: svgIcon('<path d="M4 12l16-8-6 16-2.5-6.5z"/>'),
@@ -80,7 +82,7 @@
   // ---------- state ----------
   const S = {
     user: null, me: null, ready: false, entering: false, onboarding: false,
-    profiles: new Map(), tasks: new Map(), files: new Map(), msgs: [],
+    profiles: new Map(), tasks: new Map(), files: new Map(), msgs: [], scores: new Map(), tags: new Map(), isTagAdmin: false,
     online: new Set(), typing: new Map(), unread: { important: 0, general: 0, clients: 0, ideas: 0 },
     view: 'board', channel: 'general', filter: 'all', q: '', live: false, pendingFile: null, draft: null, slot: 0
   };
@@ -108,14 +110,17 @@
       async resetPassword(email) { must(await sb.auth.resetPasswordForEmail(email, { redirectTo: back })); },
       async updatePassword(password) { must(await sb.auth.updateUser({ password })); },
       async isMember() { return !!must(await sb.rpc('is_member')); },
+      async isTagAdmin() { const r = await sb.rpc('is_tag_admin'); return !r.error && !!r.data; },
       async loadAll() {
-        const [p, t, f, m] = await Promise.all([
+        const [p, t, f, m, sc, tg] = await Promise.all([
           sb.from('profiles').select('*'),
           sb.from('tasks').select('*').order('created_at'),
           sb.from('files').select('*').order('created_at', { ascending: false }).limit(500),
-          sb.from('messages').select('*').order('created_at', { ascending: false }).limit(400)
+          sb.from('messages').select('*').order('created_at', { ascending: false }).limit(400),
+          sb.from('scores').select('*'),
+          sb.from('member_tags').select('*').order('created_at')
         ]);
-        return { profiles: must(p), tasks: must(t), files: must(f), messages: must(m).reverse() };
+        return { profiles: must(p), tasks: must(t), files: must(f), messages: must(m).reverse(), scores: sc.error ? [] : sc.data, tags: tg.error ? [] : tg.data };
       },
       async saveProfile(row) { return must(await sb.from('profiles').upsert({ id: uid, ...row }).select().single()); },
       async createTask(t) { return must(await sb.from('tasks').insert({ ...t, created_by: uid }).select().single()); },
@@ -144,6 +149,9 @@
         return d.signedUrl;
       },
       async linkFile(id, task_id) { return must(await sb.from('files').update({ task_id: task_id || null }).eq('id', id).select().single()); },
+      async submitScore(game, score) { return Number(must(await sb.rpc('submit_score', { p_game: game, p_score: score }))); },
+      async addTag(user_id, label, color) { return must(await sb.from('member_tags').insert({ user_id, label, color, created_by: uid }).select().single()); },
+      async removeTag(id) { must(await sb.from('member_tags').delete().eq('id', id)); },
       async deleteFile(row) {
         const s = await sb.storage.from('team-files').remove([row.path]);
         if (s.error) throw s.error;
@@ -151,7 +159,7 @@
       },
       subscribe(onRow, onLive) {
         dbch = sb.channel('hq-db');
-        for (const table of ['tasks', 'messages', 'files', 'profiles']) dbch.on('postgres_changes', { event: '*', schema: 'public', table }, (p) => onRow(table, p.eventType, p.new, p.old));
+        for (const table of ['tasks', 'messages', 'files', 'profiles', 'scores', 'member_tags']) dbch.on('postgres_changes', { event: '*', schema: 'public', table }, (p) => onRow(table, p.eventType, p.new, p.old));
         dbch.subscribe((st) => onLive(st === 'SUBSCRIBED'));
       },
       presence(onOnline, onTyping) {
@@ -175,7 +183,10 @@
       { id: 'demo-l', display_name: 'Lerato (sample)', role: 'Graphic designer', avatar: { hat: 'none', hair: 'braids', hairColor: 'burgundy', skin: 's5', mood: 'grin', top: 'velour', topColor: 'pink', bottom: 'trackpants', bottomColor: 'pink', shoes: 'skate', shoeColor: 'white', eyes: 'tinted', ears: 'hoops', neck: 'phone' } },
       { id: 'demo-n', display_name: 'Naledi (sample)', role: 'Social media', avatar: { hat: 'jester', hatColor: 'black', hair: 'twists', hairColor: 'frosted', skin: 's3', mood: 'chill', top: 'layered', topColor: 'white', bottom: 'jeans', bottomColor: 'lightwash', shoes: 'hightops', shoeColor: 'red', eyes: 'shield', extra: 'grillz' } }
     ];
-    const db = { profiles: new Map(sample.map((p) => [p.id, p])), tasks: new Map(), files: new Map(), messages: [] };
+    const db = { profiles: new Map(sample.map((p) => [p.id, p])), tasks: new Map(), files: new Map(), messages: [], scores: [
+      { user_id: 'demo-t', game: 'stars', best: 84 }, { user_id: 'demo-l', game: 'stars', best: 121 }, { user_id: 'demo-n', game: 'stars', best: 57 },
+      { user_id: 'demo-t', game: 'snake', best: 230 }, { user_id: 'demo-n', game: 'snake', best: 140 }], tags: [
+      { id: 'tg1', user_id: 'demo-l', label: 'Logo queen', color: 'pink' }, { id: 'tg2', user_id: 'demo-t', label: 'Lead dev', color: 'blue' }] };
     [['Logo concepts for the bakery client', 'todo', 'high', 'demo-l', day(2)], ['Build the Launch website template', 'doing', 'high', 'demo-t', day(5)],
      ['December content calendar', 'doing', 'medium', 'demo-n', day(3)], ['Print-ready business cards', 'review', 'medium', 'demo-l', day(-1)],
      ['Set up our Google Business Profile', 'done', 'low', 'demo-n', null]]
@@ -200,7 +211,11 @@
       async resetPassword() { throw new Error('Demo mode.'); },
       async updatePassword() { throw new Error('Demo mode.'); },
       async isMember() { return true; },
-      async loadAll() { return { profiles: [...db.profiles.values()], tasks: [...db.tasks.values()], files: [...db.files.values()], messages: [...db.messages] }; },
+      async isTagAdmin() { return true; },
+      async loadAll() { return { profiles: [...db.profiles.values()], tasks: [...db.tasks.values()], files: [...db.files.values()], messages: [...db.messages], scores: [...db.scores], tags: [...db.tags] }; },
+      async submitScore(game, score) { let r = db.scores.find((x) => x.user_id === uid && x.game === game); if (!r) { r = { user_id: uid, game, best: 0 }; db.scores.push(r); } r.best = Math.max(r.best, score); emit('scores', 'UPDATE', { ...r }); return r.best; },
+      async addTag(user_id, label, color) { const r = { id: nid(), user_id, label, color, created_by: uid, created_at: stamp() }; db.tags.push(r); emit('member_tags', 'INSERT', r); return r; },
+      async removeTag(id) { db.tags = db.tags.filter((t) => t.id !== id); emit('member_tags', 'DELETE', {}, { id }); },
       async saveProfile(row) { const had = db.profiles.has(uid); const p = { id: uid, ...row, updated_at: stamp() }; db.profiles.set(uid, p); emit('profiles', had ? 'UPDATE' : 'INSERT', p); return p; },
       async createTask(t) { const r = { id: nid(), description: '', status: 'todo', priority: 'medium', assignee: null, due_date: null, ...t, created_by: uid, created_at: stamp(), updated_at: stamp() }; db.tasks.set(r.id, r); emit('tasks', 'INSERT', r); return r; },
       async updateTask(id, patch) { const r = { ...db.tasks.get(id), ...patch, updated_at: stamp() }; db.tasks.set(id, r); emit('tasks', 'UPDATE', r); return r; },
@@ -221,6 +236,7 @@
 
   // ---------- realtime ----------
   function onRow(table, type, row, old) {
+    onRowExtra(table, type, row, old);
     if (table === 'profiles' && row && row.id) {
       S.profiles.set(row.id, row);
       if (row.id === api.me()) S.me = row;
@@ -249,6 +265,10 @@
       }
       if (S.view === 'chat') { renderMsgs(); renderChannels(); }
     }
+  }
+  function onRowExtra(table, type, row, old) {
+    if (table === 'scores' && row && row.user_id) { S.scores.set(row.user_id + ':' + row.game, row); renderLeaderboard(); }
+    if (table === 'member_tags') { if (type === 'DELETE') S.tags.delete(old.id); else if (row && row.id) S.tags.set(row.id, row); refresh(['team']); }
   }
   function onOnline(set) { S.online = set; renderChrome(); refresh(['team']); if (S.view === 'chat') renderPeople(); }
   function onTyping(p) {
@@ -347,6 +367,9 @@
       S.tasks = new Map(d.tasks.map((t) => [t.id, t]));
       S.files = new Map(d.files.map((f) => [f.id, f]));
       S.msgs = d.messages;
+      S.scores = new Map((d.scores || []).map((r) => [r.user_id + ':' + r.game, r]));
+      S.tags = new Map((d.tags || []).map((r) => [r.id, r]));
+      S.isTagAdmin = await api.isTagAdmin();
       S.me = S.profiles.get(api.me()) || null;
       api.subscribe(onRow, setLive);
       api.presence(onOnline, onTyping);
@@ -401,7 +424,8 @@
   function renderView() {
     const v = $('#view');
     if (!v) return;
-    const fn = { board: viewBoard, chat: viewChat, files: viewFiles, team: viewTeam, me: viewCreator }[S.view] || viewBoard;
+    stopArcade();
+    const fn = { board: viewBoard, chat: viewChat, files: viewFiles, team: viewTeam, arcade: viewArcade, me: viewCreator }[S.view] || viewBoard;
     v.replaceChildren(fn());
     if (S.view === 'chat') { renderMsgs(true); S.unread[S.channel] = 0; renderChrome(); }
   }
@@ -660,9 +684,211 @@
         h('div', { class: 'info' },
           h('div', { class: 'name' }, h('span', { class: 'dot' + (S.online.has(p.id) ? ' on' : ''), title: S.online.has(p.id) ? 'Online' : 'Offline' }), h('h3', { text: p.display_name })),
           h('p', { class: 'fine', text: `${p.role || 'Crew'} · ${open} open task${open === 1 ? '' : 's'}` }),
+          tagRow(p),
           h('div', { class: 'statrow' }, [['Style', st.style], ['Drip', st.drip], ['Street cred', st.cred]].map(([l, n]) => h('div', { class: 'stat' }, h('b', { text: String(n) }), h('small', { text: l })))),
           p.id === api.me() ? h('button', { class: 'btn sm', type: 'button', text: 'Edit my character', onclick: () => go('me') }) : null));
     }));
+  }
+
+  function tagRow(p) {
+    const tags = [...S.tags.values()].filter((t) => t.user_id === p.id);
+    const row = h('div', { class: 'mtags' }, tags.map((t) => h('span', { class: 'mtag ' + (TAG_COLORS.some(([c]) => c === t.color) ? t.color : 'blue') }, t.label,
+      S.isTagAdmin ? h('button', { type: 'button', class: 'mtag-x', 'aria-label': `Remove tag ${t.label}`, text: '×', onclick: async () => { try { await api.removeTag(t.id); S.tags.delete(t.id); renderView(); } catch (e) { toast(errText(e), 'err'); } } }) : null)));
+    if (S.isTagAdmin) {
+      const add = h('button', { type: 'button', class: 'mtag add', text: '+ Tag', onclick: () => {
+        const label = h('input', { type: 'text', maxlength: 24, placeholder: 'e.g. Lead dev', 'aria-label': 'Tag name' });
+        const color = h('select', { 'aria-label': 'Tag colour' }, TAG_COLORS.map(([v, l]) => h('option', { value: v, text: l })));
+        const form = h('form', { class: 'tag-form', onsubmit: async (e) => {
+          e.preventDefault();
+          const v = label.value.trim().slice(0, 24);
+          if (!v) { label.classList.remove('bad'); void label.offsetWidth; label.classList.add('bad'); return; }
+          try { const r = await api.addTag(p.id, v, color.value); S.tags.set(r.id, r); renderView(); toast('Tag added', 'ok'); } catch (err) { toast(errText(err), 'err'); }
+        } }, label, color, h('button', { class: 'btn sm blue', type: 'submit', text: 'Add' }), h('button', { class: 'btn sm ghost', type: 'button', text: 'Cancel', onclick: () => form.replaceWith(add) }));
+        add.replaceWith(form); label.focus();
+      } });
+      row.append(add);
+    }
+    return row;
+  }
+
+  // ---------- arcade ----------
+  const GAMES = [
+    { id: 'stars', name: 'Star Catch', blurb: 'Catch the stars, dodge the bugs. Gold stars are worth 5.', controls: 'Arrow keys, or drag on the screen' },
+    { id: 'snake', name: 'Chrome Snake', blurb: "Eat stars and grow. Don't hit the walls or yourself.", controls: 'Arrow keys, WASD, swipe or the pad' }
+  ];
+  const arcade = { game: 'stars', raf: 0, cleanup: null };
+  function stopArcade() { cancelAnimationFrame(arcade.raf); arcade.raf = 0; if (arcade.cleanup) { arcade.cleanup(); arcade.cleanup = null; } }
+  const myBest = (g) => ((S.scores.get(api.me() + ':' + g) || {}).best || 0);
+  function viewArcade() {
+    const g = GAMES.find((x) => x.id === arcade.game);
+    const canvas = h('canvas', { id: 'game', width: '360', height: '480', 'aria-label': g.name + ' game', tabindex: '0' });
+    const overlay = h('div', { class: 'overlay', id: 'overlay' });
+    const pad = arcade.game === 'snake' ? h('div', { class: 'dpad', 'aria-label': 'Controls' }, [['up', '▲'], ['left', '◀'], ['down', '▼'], ['right', '▶']].map(([d, t]) => h('button', { type: 'button', class: 'd-' + d, 'data-dir': d, 'aria-label': d, text: t }))) : null;
+    const wrap = h('div', { class: 'arcade' },
+      h('nav', { class: 'games panel', 'aria-label': 'Games' }, h('p', { class: 'lbl', text: 'Games' }), GAMES.map((x) => h('button', { class: 'game-pick', type: 'button', 'aria-pressed': String(arcade.game === x.id), onclick: () => { arcade.game = x.id; renderView(); } },
+        h('b', { text: x.name }), h('small', { text: x.blurb }), h('span', { class: 'best', text: 'Your best: ' + myBest(x.id) })))),
+      h('section', { class: 'console panel' }, h('div', { class: 'screen stage', svg: GLOBE }, canvas, overlay), pad, h('p', { class: 'fine center', text: 'Controls: ' + g.controls })),
+      h('aside', { class: 'leader panel', 'aria-label': 'High scores' }, h('div', { class: 'inv-head' }, h('h2', { text: 'High scores' })), h('ol', { class: 'lb', id: 'lb' })));
+    queueMicrotask(() => { setupGame(); renderLeaderboard(); });
+    return wrap;
+  }
+  function renderLeaderboard() {
+    const ol = $('#lb'); if (!ol) return;
+    const rows = [...S.scores.values()].filter((r) => r.game === arcade.game && r.best > 0 && S.profiles.has(r.user_id)).sort((a, b) => b.best - a.best).slice(0, 10);
+    ol.replaceChildren(...(rows.length ? rows.map((r, i) => h('li', { class: r.user_id === api.me() ? 'me' : '' }, h('span', { class: 'rank', text: String(i + 1) }), headEl(r.user_id, 'xs'), h('span', { class: 'who', text: nameOf(r.user_id) }), h('b', { text: String(r.best) })))
+      : [h('li', { class: 'empty', text: 'No scores yet. Be the first.' })]));
+  }
+  function spark(ctx, x, y, s, fill, rot = 0) {
+    ctx.save(); ctx.translate(x, y); ctx.rotate(rot); ctx.scale(s, s);
+    ctx.beginPath(); ctx.moveTo(0, -10); ctx.bezierCurveTo(0.6, -4.3, 3, -1, 7.1, 0); ctx.bezierCurveTo(3, 1, 0.6, 4.3, 0, 10); ctx.bezierCurveTo(-0.6, 4.3, -3, 1, -7.1, 0); ctx.bezierCurveTo(-3, -1, -0.6, -4.3, 0, -10);
+    ctx.fillStyle = fill; ctx.fill(); ctx.restore();
+  }
+  function setupGame() {
+    const canvas = $('#game'), overlay = $('#overlay');
+    if (!canvas) return;
+    const W = 360, H = 480, dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = W * dpr; canvas.height = H * dpr;
+    const ctx = canvas.getContext('2d'); ctx.scale(dpr, dpr);
+    const head = new Image();
+    head.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(A.svg(S.me ? S.me.avatar : null, { mode: 'head' }).replace('<svg ', '<svg width="120" height="120" '));
+    let game = null;
+    const keys = new Set();
+    const make = () => (arcade.game === 'snake' ? snakeGame(ctx, W, H) : starGame(ctx, W, H, head, keys));
+    const showMenu = (title, sub, btnText, extra) => {
+      overlay.replaceChildren(h('h3', { text: title }), sub ? h('p', { text: sub }) : null, extra || null, h('button', { class: 'btn blue', type: 'button', text: btnText, onclick: start }));
+      overlay.classList.remove('hidden');
+    };
+    function start() {
+      game = make(); overlay.classList.add('hidden'); canvas.focus({ preventScroll: true });
+      let last = performance.now();
+      const frame = (now) => {
+        const dt = Math.min(0.05, (now - last) / 1000); last = now;
+        game.step(dt); game.draw();
+        if (game.over) return finish(game.score);
+        arcade.raf = requestAnimationFrame(frame);
+      };
+      arcade.raf = requestAnimationFrame(frame);
+    }
+    async function finish(score) {
+      arcade.raf = 0;
+      const prev = myBest(arcade.game);
+      const beat = score > prev;
+      showMenu('Game over', `Score: ${score}`, 'Play again', beat && score > 0 ? h('p', { class: 'newbest', text: 'New personal best!' }) : h('p', { text: 'Your best: ' + prev }));
+      if (beat && score > 0) {
+        S.scores.set(api.me() + ':' + arcade.game, { user_id: api.me(), game: arcade.game, best: score });
+        renderLeaderboard();
+        try { const b = await api.submitScore(arcade.game, Math.min(1000000, Math.floor(score))); S.scores.set(api.me() + ':' + arcade.game, { user_id: api.me(), game: arcade.game, best: b }); renderLeaderboard(); }
+        catch (e) { toast(errText(e), 'err'); }
+      }
+    }
+    const kd = (e) => {
+      if (!game || game.over || !arcade.raf) return;
+      const k = e.key.toLowerCase();
+      if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'a', 'd', 'w', 's', ' '].includes(k)) {
+        if (document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
+        e.preventDefault(); keys.add(k); if (game.key) game.key(k);
+      }
+    };
+    const ku = (e) => keys.delete(e.key.toLowerCase());
+    let sx = 0, sy = 0, dragging = false;
+    const pos = (e) => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * (W / r.width), (e.clientY - r.top) * (H / r.height)]; };
+    const pd = (e) => { dragging = true; [sx, sy] = pos(e); if (game && game.point) game.point(sx); };
+    const pm = (e) => { if (dragging && game && game.point) game.point(pos(e)[0]); };
+    const pu = (e) => {
+      if (!dragging) return; dragging = false;
+      const [x, y] = pos(e), dx = x - sx, dy = y - sy;
+      if (game && game.key && Math.max(Math.abs(dx), Math.abs(dy)) > 24) game.key(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'arrowright' : 'arrowleft') : (dy > 0 ? 'arrowdown' : 'arrowup'));
+    };
+    window.addEventListener('keydown', kd); window.addEventListener('keyup', ku);
+    canvas.addEventListener('pointerdown', pd); canvas.addEventListener('pointermove', pm); window.addEventListener('pointerup', pu);
+    for (const b of document.querySelectorAll('.dpad button')) b.addEventListener('click', () => { if (game && game.key) game.key('arrow' + b.dataset.dir); });
+    arcade.cleanup = () => { window.removeEventListener('keydown', kd); window.removeEventListener('keyup', ku); window.removeEventListener('pointerup', pu); };
+    const g = GAMES.find((x) => x.id === arcade.game);
+    ctx.clearRect(0, 0, W, H);
+    showMenu(g.name, g.blurb, 'Start', h('p', { text: 'Your best: ' + myBest(g.id) }));
+  }
+  function hud(ctx, W, score, right) {
+    ctx.fillStyle = 'rgba(5,0,60,.45)'; ctx.fillRect(0, 0, W, 34);
+    ctx.fillStyle = '#FFFAEE'; ctx.font = 'italic 15px Michroma, Inter Tight, sans-serif'; ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left'; ctx.fillText('SCORE ' + score, 12, 18);
+    ctx.textAlign = 'right'; ctx.fillText(right, W - 12, 18);
+  }
+  function starGame(ctx, W, H, head, keys) {
+    const st = { over: false, score: 0 };
+    let px = W / 2, target = null, lives = 3, t = 0, spawn = 0, items = [], hit = 0;
+    st.point = (x) => { target = Math.max(34, Math.min(W - 34, x)); };
+    st.step = (dt) => {
+      t += dt; spawn -= dt; hit = Math.max(0, hit - dt);
+      const dir = (keys.has('arrowright') || keys.has('d') ? 1 : 0) - (keys.has('arrowleft') || keys.has('a') ? 1 : 0);
+      if (dir) { px += dir * 320 * dt; target = null; } else if (target != null) px += (target - px) * Math.min(1, dt * 14);
+      px = Math.max(34, Math.min(W - 34, px));
+      if (spawn <= 0) {
+        spawn = Math.max(0.28, 0.85 - t * 0.012);
+        const r = Math.random();
+        items.push({ x: 20 + Math.random() * (W - 40), y: -16, vy: 120 + t * 5 + Math.random() * 70, kind: r < 0.1 ? 'gold' : r < 0.32 ? 'bug' : 'star', rot: Math.random() * 6 });
+      }
+      for (const it of items) { it.y += it.vy * dt; it.rot += dt * 2; }
+      items = items.filter((it) => {
+        if (it.y > H - 74 && it.y < H - 34 && Math.abs(it.x - px) < 38) {
+          if (it.kind === 'bug') { lives -= 1; hit = 0.4; if (lives <= 0) st.over = true; } else st.score += it.kind === 'gold' ? 5 : 1;
+          return false;
+        }
+        return it.y < H + 20;
+      });
+    };
+    st.draw = () => {
+      ctx.clearRect(0, 0, W, H);
+      for (const it of items) {
+        if (it.kind === 'bug') {
+          ctx.fillStyle = '#E5383B'; ctx.beginPath(); ctx.arc(it.x, it.y, 11, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = '#0B0A2E'; ctx.lineWidth = 2; ctx.stroke();
+          ctx.beginPath(); for (const s of [-1, 1]) for (const k of [-6, 0, 6]) { ctx.moveTo(it.x + s * 10, it.y + k); ctx.lineTo(it.x + s * 17, it.y + k - 3); } ctx.stroke();
+        } else spark(ctx, it.x, it.y, it.kind === 'gold' ? 1.9 : 1.4, it.kind === 'gold' ? '#FFC93C' : '#FFFAEE', it.rot);
+      }
+      ctx.fillStyle = hit ? '#E5383B' : '#D9DCE4';
+      ctx.beginPath(); ctx.roundRect ? ctx.roundRect(px - 38, H - 46, 76, 14, 7) : ctx.rect(px - 38, H - 46, 76, 14); ctx.fill();
+      if (head.complete && head.naturalWidth) ctx.drawImage(head, px - 30, H - 104, 60, 60);
+      hud(ctx, W, st.score, '♥'.repeat(Math.max(0, lives)));
+    };
+    return st;
+  }
+  function snakeGame(ctx, W, H) {
+    const st = { over: false, score: 0 };
+    const C = 24, cols = W / C, rows = (H - 34) / C | 0, top = 34;
+    let snake = [{ x: 7, y: 12 }, { x: 7, y: 13 }, { x: 7, y: 14 }], dir = { x: 0, y: -1 }, next = dir, acc = 0, food = null;
+    const place = () => { do { food = { x: Math.random() * cols | 0, y: Math.random() * rows | 0 }; } while (snake.some((p) => p.x === food.x && p.y === food.y)); };
+    place();
+    st.key = (k) => {
+      const m = { arrowup: [0, -1], w: [0, -1], arrowdown: [0, 1], s: [0, 1], arrowleft: [-1, 0], a: [-1, 0], arrowright: [1, 0], d: [1, 0] }[k];
+      if (m && !(m[0] === -dir.x && m[1] === -dir.y)) next = { x: m[0], y: m[1] };
+    };
+    st.step = (dt) => {
+      acc += dt;
+      const tick = Math.max(0.065, 0.16 - st.score / 2500);
+      while (acc >= tick && !st.over) {
+        acc -= tick; dir = next;
+        const hd = { x: snake[0].x + dir.x, y: snake[0].y + dir.y };
+        if (hd.x < 0 || hd.y < 0 || hd.x >= cols || hd.y >= rows || snake.some((p) => p.x === hd.x && p.y === hd.y)) { st.over = true; break; }
+        snake.unshift(hd);
+        if (hd.x === food.x && hd.y === food.y) { st.score += 10; place(); } else snake.pop();
+      }
+    };
+    st.draw = () => {
+      ctx.clearRect(0, 0, W, H);
+      ctx.strokeStyle = 'rgba(159,211,255,.12)'; ctx.lineWidth = 1;
+      for (let x = 0; x <= cols; x++) { ctx.beginPath(); ctx.moveTo(x * C, top); ctx.lineTo(x * C, top + rows * C); ctx.stroke(); }
+      for (let y = 0; y <= rows; y++) { ctx.beginPath(); ctx.moveTo(0, top + y * C); ctx.lineTo(W, top + y * C); ctx.stroke(); }
+      spark(ctx, food.x * C + C / 2, top + food.y * C + C / 2, 1.1, '#FFC93C', performance.now() / 400);
+      snake.forEach((p, i) => {
+        const g = ctx.createLinearGradient(0, top + p.y * C, 0, top + p.y * C + C);
+        g.addColorStop(0, i === 0 ? '#FFFFFF' : '#F2F3F8'); g.addColorStop(0.5, '#D9DCE4'); g.addColorStop(1, '#9AA0B4');
+        ctx.fillStyle = g;
+        ctx.beginPath(); ctx.roundRect ? ctx.roundRect(p.x * C + 2, top + p.y * C + 2, C - 4, C - 4, 6) : ctx.rect(p.x * C + 2, top + p.y * C + 2, C - 4, C - 4); ctx.fill();
+        if (i === 0) { ctx.fillStyle = '#0B0A2E'; ctx.beginPath(); ctx.arc(p.x * C + C / 2 - 4 + dir.x * 3, top + p.y * C + C / 2 - 3 + dir.y * 3, 2.2, 0, 7); ctx.arc(p.x * C + C / 2 + 4 + dir.x * 3, top + p.y * C + C / 2 - 3 + dir.y * 3, 2.2, 0, 7); ctx.fill(); }
+      });
+      hud(ctx, W, st.score, 'LENGTH ' + snake.length);
+    };
+    return st;
   }
 
   // ---------- character creator ----------

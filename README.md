@@ -42,6 +42,8 @@ Open the HQ link → **Create account** with an email that's on the list → con
 - **Remove someone:** run `delete from public.allowed_emails where email = 'their@email.com';`. They lose access straight away, even if they're still signed in.
 - **Tasks:** drag cards between columns, or open a card to change its status, assign it, set a due date, or attach files. Only the person who created a task, or the person it's assigned to, can delete it.
 - **Chat:** four channels (#important for announcements, #general, #clients, #ideas). Enter sends, Shift+Enter adds a new line. You can attach images and files.
+- **Arcade:** two minigames, Star Catch (your character catches falling stars) and Chrome Snake, with live crew high-score boards.
+- **Crew tags:** people listed in `hq_admins` (MrNyangulu to start) can add or remove tags like "Lead dev" on anyone's Crew card. To give someone else tag rights, run `insert into public.hq_admins values ('their@email.com');`
 - **Files:** drop anything up to 25 MB and link it to a task. Files are private: links expire after an hour and only work for signed-in crew.
 
 ## Good to know
