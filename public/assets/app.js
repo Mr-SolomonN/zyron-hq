@@ -11,10 +11,18 @@
   const MAX_FILE = 25 * 1024 * 1024;
   const CHANNELS = [['important', 'Important'], ['general', 'General'], ['clients', 'Clients'], ['ideas', 'Ideas']];
   const STATUSES = [['todo', 'To do'], ['doing', 'In progress'], ['review', 'Review'], ['done', 'Done']];
-  const PRIORITIES = [['high', 'High'], ['medium', 'Medium'], ['low', 'Low']];
+  const PRIORITIES = [['high', 'Urgent'], ['medium', 'Medium'], ['low', 'Low']];
   const ROLES = ['Creative director', 'Graphic designer', 'Web developer', 'App developer', 'Social media', 'Photo and video', 'Sales and clients', 'Admin and finance', 'Marketing'];
   const VIEWS = [['board', 'Tasks'], ['chat', 'Chat'], ['files', 'Files'], ['team', 'Crew'], ['arcade', 'Arcade'], ['me', 'My character']];
   const TAG_COLORS = [['blue', 'Blue'], ['red', 'Red'], ['yellow', 'Yellow'], ['green', 'Green'], ['pink', 'Pink'], ['silver', 'Chrome']];
+  // Street cred earned from work: starting a task, sending it to review and finishing it all pay out.
+  // Urgent tasks pay double. Points come from the live board, so they can't be farmed by dragging cards back and forth.
+  const TASK_PTS = { doing: 3, review: 6, done: 10 };
+  const MAX_VOICE_SECS = 180;
+  const ls = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* storage unavailable */ } }
+  };
 
   // ---------- helpers ----------
   // Every string passed to h() becomes TEXT, never HTML. Only `svg` takes
@@ -69,7 +77,8 @@
     send: svgIcon('<path d="M4 12l16-8-6 16-2.5-6.5z"/>'),
     upload: svgIcon('<path d="M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>'),
     out: svgIcon('<path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/>'),
-    dice: svgIcon('<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="1.2"/><circle cx="15" cy="15" r="1.2"/><circle cx="15" cy="9" r="1.2"/><circle cx="9" cy="15" r="1.2"/>')
+    dice: svgIcon('<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="1.2"/><circle cx="15" cy="15" r="1.2"/><circle cx="15" cy="9" r="1.2"/><circle cx="9" cy="15" r="1.2"/>'),
+    mic: svgIcon('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>')
   };
   const LOGO = '<svg viewBox="-70 -70 140 140" aria-hidden="true"><g fill="currentColor">' + [
     'matrix(0.345116,0.16093,-0.16093,0.345116,0,-44.099)', 'matrix(-0.046407,0.377955,-0.377955,-0.046407,39.232,-15.592)',
@@ -87,6 +96,20 @@
     view: 'board', channel: 'general', filter: 'all', q: '', live: false, pendingFile: null, draft: null, slot: 0
   };
   const nameOf = (id) => (S.profiles.get(id) || {}).display_name || 'Someone';
+  const isAudio = (f) => /^audio\//i.test(f.mime || '');
+  const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Street cred = what your character's look is worth + what you've earned on the board.
+  function work(id) {
+    const w = { done: 0, doing: 0, urgentDone: 0, pts: 0 };
+    for (const t of S.tasks.values()) {
+      if (t.assignee !== id || !TASK_PTS[t.status]) continue;
+      const urgent = t.priority === 'high';
+      w.pts += TASK_PTS[t.status] * (urgent ? 2 : 1);
+      if (t.status === 'done') { w.done++; if (urgent) w.urgentDone++; } else w.doing++;
+    }
+    return w;
+  }
+  const credOf = (id) => { const p = S.profiles.get(id); return A.stats((p && p.avatar) || {}).cred + work(id).pts; };
   const headEl = (id, cls = '') => {
     const p = S.profiles.get(id);
     return h('span', { class: 'head ' + cls, svg: A.svg(p ? p.avatar : null, { mode: 'head', label: p ? p.display_name : 'Someone' }) });
@@ -152,6 +175,11 @@
       async submitScore(game, score) { return Number(must(await sb.rpc('submit_score', { p_game: game, p_score: score }))); },
       async addTag(user_id, label, color) { return must(await sb.from('member_tags').insert({ user_id, label, color, created_by: uid }).select().single()); },
       async removeTag(id) { must(await sb.from('member_tags').delete().eq('id', id)); },
+      async savePush(sub) {
+        const k = sub && sub.keys;
+        if (!sub || !sub.endpoint || !k) return;
+        must(await sb.from('push_subscriptions').upsert({ user_id: uid, endpoint: sub.endpoint, p256dh: k.p256dh, auth: k.auth }, { onConflict: 'endpoint' }));
+      },
       async deleteFile(row) {
         const s = await sb.storage.from('team-files').remove([row.path]);
         if (s.error) throw s.error;
@@ -216,6 +244,7 @@
       async submitScore(game, score) { let r = db.scores.find((x) => x.user_id === uid && x.game === game); if (!r) { r = { user_id: uid, game, best: 0 }; db.scores.push(r); } r.best = Math.max(r.best, score); emit('scores', 'UPDATE', { ...r }); return r.best; },
       async addTag(user_id, label, color) { const r = { id: nid(), user_id, label, color, created_by: uid, created_at: stamp() }; db.tags.push(r); emit('member_tags', 'INSERT', r); return r; },
       async removeTag(id) { db.tags = db.tags.filter((t) => t.id !== id); emit('member_tags', 'DELETE', {}, { id }); },
+      async savePush() {},
       async saveProfile(row) { const had = db.profiles.has(uid); const p = { id: uid, ...row, updated_at: stamp() }; db.profiles.set(uid, p); emit('profiles', had ? 'UPDATE' : 'INSERT', p); return p; },
       async createTask(t) { const r = { id: nid(), description: '', status: 'todo', priority: 'medium', assignee: null, due_date: null, ...t, created_by: uid, created_at: stamp(), updated_at: stamp() }; db.tasks.set(r.id, r); emit('tasks', 'INSERT', r); return r; },
       async updateTask(id, patch) { const r = { ...db.tasks.get(id), ...patch, updated_at: stamp() }; db.tasks.set(id, r); emit('tasks', 'UPDATE', r); return r; },
@@ -258,10 +287,7 @@
       else if (row && row.id && !S.msgs.some((m) => m.id === row.id)) {
         S.msgs.push(row);
         S.msgs.sort((a, b) => a.created_at.localeCompare(b.created_at));
-        if (row.user_id !== api.me() && !(S.view === 'chat' && S.channel === row.channel && document.visibilityState === 'visible')) {
-          S.unread[row.channel] = (S.unread[row.channel] || 0) + 1;
-          renderChrome();
-        }
+        if (row.user_id !== api.me()) incoming(row);
       }
       if (S.view === 'chat') { renderMsgs(); renderChannels(); }
     }
@@ -377,11 +403,12 @@
       S.onboarding = !S.me;
       S.view = S.onboarding ? 'me' : viewFromHash() || 'board';
       renderShell();
+      afterEnter();
     } catch (e) { fatal(e); } finally { S.entering = false; }
   }
   const viewFromHash = () => { const v = location.hash.slice(1); return VIEWS.some(([id]) => id === v) ? v : ''; };
   window.addEventListener('hashchange', () => { const v = viewFromHash(); if (S.ready && !S.onboarding && v && v !== S.view) { S.view = v; renderShell(); } });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.view === 'chat') { S.unread[S.channel] = 0; renderChrome(); } });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.view === 'chat') { clearUnread(); renderChrome(); } });
 
   // ---------- shell ----------
   function go(v) { if (S.onboarding) return; S.view = v; if (location.hash !== '#' + v) history.replaceState(null, '', '#' + v); renderShell(); }
@@ -399,7 +426,7 @@
       h('div', { class: 'status' }, h('span', { id: 'status-head' }), h('span', { id: 'status-name' }), h('span', { class: 'dot', id: 'live' }), h('time', { id: 'clock' })),
       h('h1', { text: title }),
       h('div', { class: 'stack', id: 'online', 'aria-label': 'Online now' }));
-    const main = h('div', { class: 'main' }, top, h('div', { class: 'view', id: 'view' }));
+    const main = h('div', { class: 'main' }, top, h('div', { class: 'notify-bar hidden', id: 'notify-bar' }), h('div', { class: 'view', id: 'view' }));
     root.replaceChildren(DEMO ? h('div', { class: 'demo-bar', text: 'Demo mode: sample crew and tasks, nothing is saved. See the README to go live.' }) : '', h('div', { class: 'shell' }, nav, main));
     setLive(S.live);
     renderChrome();
@@ -416,6 +443,7 @@
     const total = Object.values(S.unread).reduce((a, b) => a + b, 0);
     const b = $('#chat-badge'); if (b) { b.textContent = String(total); b.classList.toggle('hidden', !total); }
     document.title = (total ? `(${total}) ` : '') + 'Zyron HQ';
+    try { if (navigator.setAppBadge) { if (total) navigator.setAppBadge(total).catch(() => {}); else navigator.clearAppBadge().catch(() => {}); } } catch (e) { /* badge not supported */ }
     tick();
   }
   function tick() { const c = $('#clock'); if (c) c.textContent = new Date().toLocaleTimeString('en-ZA', { hour: '2-digit', minute: '2-digit' }); }
@@ -425,9 +453,10 @@
     const v = $('#view');
     if (!v) return;
     stopArcade();
+    recStop(true);
     const fn = { board: viewBoard, chat: viewChat, files: viewFiles, team: viewTeam, arcade: viewArcade, me: viewCreator }[S.view] || viewBoard;
     v.replaceChildren(fn());
-    if (S.view === 'chat') { renderMsgs(true); S.unread[S.channel] = 0; renderChrome(); }
+    if (S.view === 'chat') { renderMsgs(true); clearUnread(); renderChrome(); }
   }
 
   // ---------- board ----------
@@ -454,7 +483,7 @@
       col.addEventListener('drop', (e) => { e.preventDefault(); col.classList.remove('over'); const id = e.dataTransfer.getData('text/plain'); moveTask(id, st); });
       return col;
     }));
-    return h('div', null, toolbar, board);
+    return h('div', null, toolbar, board, leaderboard());
   }
   function card(t) {
     const late = t.due_date && t.status !== 'done' && t.due_date < today();
@@ -560,24 +589,39 @@
 
   // ---------- chat ----------
   function viewChat() {
-    const ta = h('textarea', { id: 'composer', rows: 1, maxlength: 4000, placeholder: `Message #${S.channel}`, 'aria-label': 'Message',
-      oninput: (e) => { e.target.style.height = 'auto'; e.target.style.height = Math.min(160, e.target.scrollHeight) + 'px'; typingPing(); },
-      onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } } });
+    mention.items = [];
+    const ta = h('textarea', { id: 'composer', rows: 1, maxlength: 4000, placeholder: "Message · @ to tag", 'aria-label': 'Message',
+      oninput: (e) => { e.target.style.height = 'auto'; e.target.style.height = Math.min(160, e.target.scrollHeight) + 'px'; typingPing(); mentionUpdate(); },
+      onclick: () => mentionUpdate(),
+      onblur: () => setTimeout(mentionClose, 150),
+      onkeydown: (e) => {
+        if (mention.items.length && !e.isComposing) {
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); mention.idx = (mention.idx + (e.key === 'ArrowDown' ? 1 : -1) + mention.items.length) % mention.items.length; mentionRender(); return; }
+          if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); mentionPick(mention.items[mention.idx]); return; }
+          if (e.key === 'Escape') { e.preventDefault(); mentionClose(); return; }
+        }
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+      } });
     const fileIn = h('input', { type: 'file', class: 'sr', id: 'c-file', onchange: (e) => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; if (f.size > MAX_FILE) return toast('Files must be under 25 MB.', 'err'); S.pendingFile = f; renderPending(); } });
+    const sub = { important: 'Announcements and must-reads (also shown in #general)', clients: 'Client work and updates', ideas: 'Ideas, inspo and experiments', general: 'Everything else, plus important posts in blue' }[S.channel];
     return h('div', { class: 'chat' },
       h('nav', { class: 'channels panel', id: 'channels', 'aria-label': 'Channels' }),
       h('section', { class: 'convo panel', 'aria-label': 'Messages' },
-        h('div', { class: 'convo-head' }, h('b', { text: '#' + S.channel }), h('small', { text: { important: 'Announcements and must-reads', clients: 'Client work and updates', ideas: 'Ideas, inspo and experiments' }[S.channel] || 'Everything else' })),
+        h('div', { class: 'convo-head' }, h('b', { text: '#' + S.channel }), h('small', { text: sub })),
         h('div', { class: 'msgs', id: 'msgs', tabindex: '0', 'aria-live': 'polite' }),
         h('div', { class: 'typing', id: 'typing' }),
         h('div', { class: 'pending hidden', id: 'pending' }),
-        h('div', { class: 'composer' }, fileIn, h('button', { class: 'btn icon', type: 'button', title: 'Attach a file', 'aria-label': 'Attach a file', onclick: () => fileIn.click() }, h('span', { svg: ICON.clip })), ta,
+        h('div', { class: 'recbar hidden', id: 'recbar' }),
+        h('div', { class: 'composer' },
+          h('div', { class: 'mention-pop hidden', id: 'mention-pop', role: 'listbox', 'aria-label': 'Tag a crew member' }),
+          fileIn, h('button', { class: 'btn icon', type: 'button', title: 'Attach a file', 'aria-label': 'Attach a file', onclick: () => fileIn.click() }, h('span', { svg: ICON.clip })), ta,
+          h('button', { class: 'btn icon', type: 'button', id: 'mic', title: 'Record a voice note', 'aria-label': 'Record a voice note', onclick: recStart }, h('span', { svg: ICON.mic })),
           h('button', { class: 'btn blue icon', type: 'button', 'aria-label': 'Send', id: 'send', onclick: send }, h('span', { svg: ICON.send })))),
       h('aside', { class: 'people panel', id: 'people', 'aria-label': 'Crew' }));
   }
   function renderChannels() {
     const box = $('#channels'); if (!box) return;
-    box.replaceChildren(h('p', { class: 'lbl', text: 'Channels' }), ...CHANNELS.map(([id, label]) => h('button', { class: 'chan' + (id === 'important' ? ' chan-important' : ''), type: 'button', 'aria-current': String(S.channel === id), onclick: () => { S.channel = id; S.unread[id] = 0; renderView(); } },
+    box.replaceChildren(h('p', { class: 'lbl', text: 'Channels' }), ...CHANNELS.map(([id, label]) => h('button', { class: 'chan' + (id === 'important' ? ' chan-important' : ''), type: 'button', 'aria-current': String(S.channel === id), onclick: () => { S.channel = id; clearUnread(); renderView(); } },
       '# ' + label, S.unread[id] && S.channel !== id ? h('span', { class: 'badge', text: String(S.unread[id]) }) : null)));
   }
   function renderPeople() {
@@ -589,7 +633,9 @@
     renderChannels(); renderPeople(); renderTyping(); renderPending();
     const box = $('#msgs'); if (!box) return;
     const nearBottom = first || box.scrollHeight - box.scrollTop - box.clientHeight < 120;
-    const list = S.msgs.filter((m) => m.channel === S.channel);
+    // #general also shows everything posted in #important, in a dark blue box.
+    const list = S.msgs.filter((m) => m.channel === S.channel || (S.channel === 'general' && m.channel === 'important'));
+    const re = mentionRe(), meRe = myMentionRe();
     const out = [];
     let lastDay = '';
     for (const m of list) {
@@ -599,13 +645,16 @@
       let att = null;
       if (f) {
         if (isImage(f)) { att = h('img', { class: 'm-img', alt: f.name, loading: 'lazy' }); api.fileUrl(f).then((u) => { if (u) att.src = u; }).catch(() => {}); }
+        else if (isAudio(f)) att = audioEl(f);
         else { att = h('a', { class: 'm-file', href: '#', target: '_blank', rel: 'noopener noreferrer' }, h('span', { svg: ICON.clip }), f.name + ' · ' + fmtSize(f.size)); api.fileUrl(f).then((u) => { if (u) att.href = u; }).catch(() => {}); }
       }
-      out.push(h('article', { class: 'm' }, headEl(m.user_id),
+      const imp = m.channel === 'important';
+      const tagged = m.user_id !== api.me() && !!meRe && meRe.test(m.body || '');
+      out.push(h('article', { class: 'm' + (imp ? ' important' : '') + (tagged ? ' tagged' : '') }, headEl(m.user_id),
         h('div', null,
-          h('div', { class: 'm-top' }, h('b', { text: nameOf(m.user_id) }), tagChips(m.user_id), h('time', { datetime: m.created_at, text: fmtTime(m.created_at) }),
+          h('div', { class: 'm-top' }, h('b', { text: nameOf(m.user_id) }), tagChips(m.user_id), imp ? h('span', { class: 'imp-tag', text: 'IMPORTANT' }) : null, h('time', { datetime: m.created_at, text: fmtTime(m.created_at) }),
             m.user_id === api.me() ? h('button', { class: 'del', type: 'button', text: 'Delete', 'aria-label': 'Delete message', onclick: async (e) => { if (!confirmInline(e.currentTarget, 'Delete this message?')) return; try { await api.deleteMessage(m.id); S.msgs = S.msgs.filter((x) => x.id !== m.id); renderMsgs(); } catch (err) { toast(errText(err), 'err'); } } }) : null),
-          m.body ? h('p', { class: 'm-body', text: m.body }) : null, att)));
+          m.body ? h('p', { class: 'm-body' }, bodyNodes(m.body, re)) : null, att)));
     }
     if (!list.length) out.push(h('p', { class: 'empty', text: `No messages in #${S.channel} yet. Say hi.` }));
     box.replaceChildren(...out);
@@ -627,7 +676,7 @@
   let sending = false;
   async function send() {
     const ta = $('#composer'); const btn = $('#send');
-    if (!ta || sending) return;
+    if (!ta || sending || rec) return;
     const body = ta.value.trim().slice(0, 4000);
     if (!body && !S.pendingFile) return;
     sending = true; btn.disabled = true;
@@ -639,6 +688,277 @@
       ta.value = ''; ta.style.height = 'auto'; S.pendingFile = null;
       renderMsgs(true);
     } catch (e) { toast(errText(e), 'err'); } finally { sending = false; btn.disabled = false; ta.focus(); }
+  }
+
+  // ---------- tagging (@name) ----------
+  const mention = { items: [], idx: 0, start: 0, q: null };
+  function mentionRe() {
+    const names = [...S.profiles.values()].map((p) => p.display_name).filter(Boolean).sort((a, b) => b.length - a.length);
+    return names.length ? new RegExp('(^|[^\\w@])@(' + names.map(escRe).join('|') + ')(?![\\p{L}\\p{N}_])', 'giu') : null;
+  }
+  function myMentionRe() {
+    return S.me && S.me.display_name ? new RegExp('(^|[^\\w@])@' + escRe(S.me.display_name) + '(?![\\p{L}\\p{N}_])', 'iu') : null;
+  }
+  const mentionsMe = (body) => { const r = myMentionRe(); return !!r && r.test(body || ''); };
+  // Returns text and <span> nodes only, so nothing a person types is ever treated as HTML.
+  function bodyNodes(text, re) {
+    if (!re || !text.includes('@')) return [text];
+    const out = []; let last = 0;
+    for (const m of text.matchAll(re)) {
+      const at = m.index + m[1].length;
+      out.push(text.slice(last, at));
+      out.push(h('span', { class: 'mention' + (S.me && m[2].toLowerCase() === S.me.display_name.toLowerCase() ? ' me' : ''), text: '@' + m[2] }));
+      last = at + 1 + m[2].length;
+    }
+    out.push(text.slice(last));
+    return out;
+  }
+  function mentionClose() { mention.items = []; mention.q = null; const pop = $('#mention-pop'); if (pop) pop.classList.add('hidden'); }
+  function mentionUpdate() {
+    const ta = $('#composer'), pop = $('#mention-pop');
+    if (!ta || !pop) return;
+    const pos = ta.selectionStart;
+    const m = /(^|\s)@([^\n@]{0,30})$/.exec(ta.value.slice(0, pos));
+    if (!m) return mentionClose();
+    const q = m[2].toLowerCase(), me = api.me();
+    const items = [...S.profiles.values()].filter((p) => p.id !== me && p.display_name.toLowerCase().includes(q))
+      .sort((a, b) => (b.display_name.toLowerCase().startsWith(q) - a.display_name.toLowerCase().startsWith(q)) || (S.online.has(b.id) - S.online.has(a.id)) || a.display_name.localeCompare(b.display_name)).slice(0, 6);
+    if (!items.length) return mentionClose();
+    if (mention.q !== q) mention.idx = 0;
+    mention.q = q; mention.items = items; mention.start = pos - m[2].length - 1;
+    mentionRender();
+  }
+  function mentionRender() {
+    const pop = $('#mention-pop'); if (!pop) return;
+    pop.replaceChildren(...mention.items.map((p, i) => h('button', { type: 'button', class: 'mp-item', role: 'option', 'aria-selected': String(i === mention.idx), onmousedown: (e) => e.preventDefault(), onclick: () => mentionPick(p) },
+      headEl(p.id, 'xs'), h('span', null, h('b', { text: p.display_name }), h('small', { text: S.online.has(p.id) ? 'Online' : p.role || 'Crew' })))));
+    pop.classList.remove('hidden');
+  }
+  function mentionPick(p) {
+    const ta = $('#composer'); if (!ta || !p) return;
+    const pos = ta.selectionStart, ins = '@' + p.display_name + ' ';
+    ta.value = ta.value.slice(0, mention.start) + ins + ta.value.slice(pos);
+    const c = mention.start + ins.length;
+    ta.focus(); ta.setSelectionRange(c, c);
+    ta.dispatchEvent(new Event('input'));
+  }
+
+  // ---------- voice notes ----------
+  let rec = null;
+  const audioCache = new Map();
+  // Reused between re-renders so a playing voice note isn't cut off when a new message arrives.
+  function audioEl(f) {
+    let box = audioCache.get(f.id);
+    if (!box) {
+      const a = h('audio', { controls: true, preload: 'metadata' });
+      api.fileUrl(f).then((u) => { if (u) a.src = u; }).catch(() => {});
+      box = h('div', { class: 'm-voice' }, h('span', { svg: ICON.mic }), a);
+      audioCache.set(f.id, box);
+    }
+    return box;
+  }
+  function recUI() {
+    const bar = $('#recbar'), mic = $('#mic'), snd = $('#send');
+    if (mic) mic.disabled = !!rec;
+    if (snd) snd.disabled = !!rec;
+    if (!bar) return;
+    bar.classList.toggle('hidden', !rec);
+    if (!rec) { bar.replaceChildren(); return; }
+    bar.replaceChildren(h('span', { class: 'rec-dot' }), h('b', { id: 'rec-time', text: 'Recording 0:00' }), h('span', { class: 'grow' }),
+      h('button', { class: 'btn sm', type: 'button', text: 'Cancel', onclick: () => recStop(true) }),
+      h('button', { class: 'btn sm blue', type: 'button', text: 'Send', onclick: () => recStop(false) }));
+  }
+  async function recStart() {
+    if (rec || sending) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) return toast('Voice notes are not supported on this browser.', 'err');
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch (e) { return toast('Allow microphone access to record voice notes.', 'err'); }
+    const type = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'].find((t) => MediaRecorder.isTypeSupported(t)) || '';
+    let mr;
+    try { mr = new MediaRecorder(stream, type ? { mimeType: type } : undefined); }
+    catch (e) { stream.getTracks().forEach((t) => t.stop()); return toast('Voice notes are not supported on this browser.', 'err'); }
+    const r = { mr, stream, chunks: [], t0: Date.now(), cancel: false, channel: S.channel, timer: 0 };
+    rec = r;
+    mr.ondataavailable = (e) => { if (e.data && e.data.size) r.chunks.push(e.data); };
+    mr.onstop = () => finishRec(r, type);
+    mr.start();
+    r.timer = setInterval(() => {
+      const s = Math.floor((Date.now() - r.t0) / 1000), t = $('#rec-time');
+      if (t) t.textContent = `Recording ${Math.floor(s / 60)}:${pad(s % 60)}`;
+      if (s >= MAX_VOICE_SECS) recStop(false);
+    }, 250);
+    recUI();
+  }
+  function recStop(cancel) {
+    if (!rec) return;
+    rec.cancel = !!cancel;
+    if (rec.mr.state !== 'inactive') rec.mr.stop(); else finishRec(rec, '');
+  }
+  async function finishRec(r, type) {
+    clearInterval(r.timer); r.stream.getTracks().forEach((t) => t.stop());
+    if (rec === r) rec = null;
+    recUI();
+    if (r.cancel) return;
+    if ((Date.now() - r.t0) < 1000 || !r.chunks.length) return toast('Voice note too short. Hold on a little longer.', 'err');
+    const mime = (r.mr.mimeType || type || 'audio/webm').split(';')[0];
+    const ex = /mp4|aac/.test(mime) ? 'm4a' : /ogg/.test(mime) ? 'ogg' : 'webm';
+    const now = new Date();
+    const file = new File([new Blob(r.chunks, { type: mime })], `Voice note ${pad(now.getHours())}-${pad(now.getMinutes())}.${ex}`, { type: mime });
+    if (file.size > MAX_FILE) return toast('That voice note is too big.', 'err');
+    sending = true;
+    try {
+      const f = await api.uploadFile(file, null); S.files.set(f.id, f);
+      const msg = await api.sendMessage(r.channel, '', f.id);
+      if (!S.msgs.some((m) => m.id === msg.id)) S.msgs.push(msg);
+      if (S.view === 'chat') renderMsgs(true);
+    } catch (e) { toast(errText(e), 'err'); } finally { sending = false; }
+  }
+
+  // ---------- notifications, important popups, daily nudge ----------
+  const imp = { queue: [], showing: null, ids: new Set() };
+  let swReg = null;
+  const notifOK = () => 'Notification' in window;
+  const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isStandalone = () => (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+  function clearUnread() { S.unread[S.channel] = 0; if (S.channel === 'general') S.unread.important = 0; }
+  function viewingChannel(ch) { return S.view === 'chat' && document.visibilityState === 'visible' && (S.channel === ch || (S.channel === 'general' && ch === 'important')); }
+
+  async function registerSW() {
+    if (!('serviceWorker' in navigator)) return;
+    try {
+      swReg = await navigator.serviceWorker.register('sw.js');
+      navigator.serviceWorker.addEventListener('message', (e) => {
+        const d = e.data || {};
+        if (d.type !== 'zyron-open' || !S.ready || S.onboarding) return;
+        if (d.channel && CHANNELS.some(([id]) => id === d.channel)) S.channel = d.channel;
+        go(VIEWS.some(([id]) => id === d.view) ? d.view : 'chat');
+      });
+    } catch (e) { /* needs https; the app still works without it */ }
+  }
+  async function notify(title, body, o = {}) {
+    if (!notifOK() || Notification.permission !== 'granted') return;
+    const opts = { body, icon: 'assets/icon-192.png', tag: o.tag, requireInteraction: !!o.sticky, data: { view: o.view || 'chat', channel: o.channel || '' } };
+    try {
+      const reg = swReg || (navigator.serviceWorker && await navigator.serviceWorker.getRegistration());
+      if (reg && reg.showNotification) await reg.showNotification(title, opts);
+      else { const n = new Notification(title, opts); n.onclick = () => { window.focus(); n.close(); }; }
+    } catch (e) { /* ignore */ }
+  }
+  function incoming(m) {
+    const seen = viewingChannel(m.channel);
+    if (!seen) { S.unread[m.channel] = (S.unread[m.channel] || 0) + 1; renderChrome(); }
+    const who = nameOf(m.user_id);
+    const f = m.file_id ? S.files.get(m.file_id) : null;
+    const text = m.body || (f && isAudio(f) ? 'Sent a voice note' : 'Sent an attachment');
+    const hidden = document.visibilityState !== 'visible';
+    if (m.channel === 'important') {
+      if (seen) markImportantSeen(m); else showImportant(m);
+      if (hidden) notify(`Important from ${who}`, text, { tag: 'msg-' + m.id, sticky: true, view: 'chat', channel: 'general' });
+      return;
+    }
+    if (seen) return;
+    const tagged = mentionsMe(m.body);
+    const title = tagged ? `${who} tagged you in #${m.channel}` : `${who} · #${m.channel}`;
+    if (hidden) notify(title, text, { tag: 'msg-' + m.id, view: 'chat', channel: m.channel });
+    else toast(`${title}: ${text.slice(0, 80)}`);
+  }
+  function markImportantSeen(m) {
+    const t = Date.parse(m.created_at);
+    if (t > (Number(ls.get('zyron.impSeen')) || 0)) ls.set('zyron.impSeen', String(t));
+  }
+  function showImportant(m) {
+    if (imp.ids.has(m.id)) return;
+    imp.ids.add(m.id); imp.queue.push(m); nextImportant();
+  }
+  function nextImportant() {
+    if (imp.showing || !imp.queue.length) return;
+    const m = imp.queue.shift(); imp.showing = m;
+    let pop;
+    const close = (open) => { markImportantSeen(m); pop.remove(); imp.showing = null; if (open) { S.channel = 'general'; go('chat'); } nextImportant(); };
+    const ok = h('button', { class: 'btn', type: 'button', text: imp.queue.length ? `Got it (${imp.queue.length} more)` : 'Got it', onclick: () => close(false) });
+    pop = h('div', { class: 'alert-pop', role: 'alertdialog', 'aria-modal': 'true', 'aria-label': 'Important message' },
+      h('div', { class: 'alert-card' },
+        h('span', { class: 'imp-tag', text: 'IMPORTANT' }),
+        h('div', { class: 'alert-from' }, headEl(m.user_id), h('span', null, h('b', { text: nameOf(m.user_id) }), h('small', { text: fmtDay(m.created_at) + ' · ' + fmtTime(m.created_at) }))),
+        h('p', { class: 'alert-body' }, m.body ? bodyNodes(m.body, mentionRe()) : 'Sent a file or voice note.'),
+        h('div', { class: 'alert-foot' }, h('button', { class: 'btn ghost', type: 'button', text: 'Open chat', onclick: () => close(true) }), ok)));
+    document.body.append(pop);
+    ok.focus();
+  }
+  // Anyone who was offline when something important was posted sees it the next time they open HQ.
+  function catchUpImportant() {
+    const seen = Number(ls.get('zyron.impSeen')) || (Date.now() - 864e5);
+    S.msgs.filter((m) => m.channel === 'important' && m.user_id !== api.me() && Date.parse(m.created_at) > seen).slice(-3).forEach(showImportant);
+  }
+
+  function renderNotifyBar() {
+    const bar = $('#notify-bar'); if (!bar) return;
+    let kids = null;
+    if (!notifOK()) {
+      if (isIOS() && !isStandalone() && !ls.get('zyron.iosTip')) {
+        kids = [h('p', { text: 'To get notifications on iPhone: tap Share, then Add to Home Screen, then open Zyron HQ from your Home Screen.' }),
+          h('button', { class: 'btn sm ghost', type: 'button', text: 'Got it', onclick: () => { ls.set('zyron.iosTip', '1'); renderNotifyBar(); } })];
+      }
+    } else if (Notification.permission === 'default' && !S.nbHide) {
+      kids = [h('p', { text: 'Turn on notifications so messages, @tags and important posts reach you.' }),
+        h('button', { class: 'btn sm blue', type: 'button', text: 'Turn on', onclick: enableNotifications }),
+        h('button', { class: 'btn sm ghost', type: 'button', text: 'Not now', onclick: () => { S.nbHide = true; renderNotifyBar(); } })];
+    }
+    bar.classList.toggle('hidden', !kids);
+    bar.replaceChildren(...(kids || []));
+  }
+  async function enableNotifications() {
+    try {
+      const p = await Notification.requestPermission();
+      if (p === 'granted') {
+        toast('Notifications are on', 'ok');
+        notify('Zyron HQ', 'Notifications are on. Messages, @tags and important posts will show up here.', { tag: 'zyron-welcome' });
+        subscribePush();
+      } else toast('Notifications are blocked. Switch them on in your browser or phone settings.', 'err');
+    } catch (e) { toast(errText(e), 'err'); }
+    renderNotifyBar();
+  }
+  const b64u = (s) => { const b = atob((s + '='.repeat((4 - s.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, (c) => c.charCodeAt(0)); };
+  // Optional: real push for when the app is closed. Needs the setup in README ("Notifications when HQ is closed").
+  async function subscribePush() {
+    if (!cfg.vapidPublicKey || !('PushManager' in window) || !('serviceWorker' in navigator) || !notifOK() || Notification.permission !== 'granted') return;
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const sub = (await reg.pushManager.getSubscription()) || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(cfg.vapidPublicKey) }));
+      await api.savePush(sub.toJSON());
+    } catch (e) { /* push is optional */ }
+  }
+  function dailyCheck() {
+    if (!S.ready || S.onboarding) return;
+    const now = new Date();
+    if (now.getHours() < 8 || S.dailyDone === today() || ls.get('zyron.daily') === today()) return;
+    S.dailyDone = today(); ls.set('zyron.daily', today());
+    toast("Let's make some money", 'ok');
+    notify('Zyron HQ', "Let's make some money", { tag: 'zyron-daily', view: 'board' });
+  }
+  setInterval(dailyCheck, 60000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') dailyCheck(); });
+  function afterEnter() {
+    renderNotifyBar();
+    subscribePush();
+    if (!S.onboarding) { catchUpImportant(); dailyCheck(); }
+  }
+
+  // ---------- leaderboard (under the task board) ----------
+  function leaderboard() {
+    const rows = [...S.profiles.values()].map((p) => ({ p, w: work(p.id), cred: credOf(p.id) }));
+    const panel = (title, sorted, right, sub) => h('section', { class: 'leader panel', 'aria-label': title },
+      h('div', { class: 'inv-head' }, h('h2', { text: title })),
+      h('ol', { class: 'lb' }, sorted.length ? sorted.slice(0, 10).map(({ p, w, cred }, i) => h('li', { class: p.id === api.me() ? 'me' : '' },
+        h('span', { class: 'rank', text: String(i + 1) }), headEl(p.id, 'xs'),
+        h('span', { class: 'who' }, p.display_name, h('small', { class: 'sub', text: sub(w) })), h('b', { text: right(w, cred) }))) : [h('li', { class: 'empty', text: 'No crew yet.' })]));
+    const byCred = [...rows].sort((a, b) => b.cred - a.cred || a.p.display_name.localeCompare(b.p.display_name));
+    const byWork = [...rows].sort((a, b) => b.w.done - a.w.done || b.w.urgentDone - a.w.urgentDone || b.w.doing - a.w.doing || b.cred - a.cred);
+    return h('div', { class: 'lead' },
+      panel('Street cred', byCred, (w, c) => String(c), (w) => `${w.done} done · ${w.doing} in progress`),
+      panel('Hardest workers', byWork, (w) => `${w.done} done`, (w) => `${w.urgentDone} urgent · ${w.doing} in progress`),
+      h('p', { class: 'fine lead-note', text: 'Start a task +3, send it to review +6, finish it +10 street cred. Urgent tasks pay double.' }));
   }
 
   // ---------- files ----------
@@ -680,12 +1000,13 @@
     return h('div', { class: 'team' }, people.map((p) => {
       const st = A.stats(p.avatar);
       const open = [...S.tasks.values()].filter((t) => t.assignee === p.id && t.status !== 'done').length;
+      const w = work(p.id);
       return h('article', { class: 'member panel' }, miniStage(p.avatar, p.display_name),
         h('div', { class: 'info' },
           h('div', { class: 'name' }, h('span', { class: 'dot' + (S.online.has(p.id) ? ' on' : ''), title: S.online.has(p.id) ? 'Online' : 'Offline' }), h('h3', { text: p.display_name })),
-          h('p', { class: 'fine', text: `${p.role || 'Crew'} · ${open} open task${open === 1 ? '' : 's'}` }),
+          h('p', { class: 'fine', text: `${p.role || 'Crew'} · ${open} open task${open === 1 ? '' : 's'} · ${w.done} done` }),
           tagRow(p),
-          h('div', { class: 'statrow' }, [['Style', st.style], ['Drip', st.drip], ['Street cred', st.cred]].map(([l, n]) => h('div', { class: 'stat' }, h('b', { text: String(n) }), h('small', { text: l })))),
+          h('div', { class: 'statrow' }, [['Style', st.style], ['Drip', st.drip], ['Street cred', credOf(p.id)]].map(([l, n]) => h('div', { class: 'stat' }, h('b', { text: String(n) }), h('small', { text: l })))),
           p.id === api.me() ? h('button', { class: 'btn sm', type: 'button', text: 'Edit my character', onclick: () => go('me') }) : null));
     }));
   }
@@ -944,10 +1265,11 @@
       $('#c-portrait').innerHTML = A.svg(a, { mode: 'head' });
       $('#c-head').replaceChildren(h('span', { class: 'head xs', svg: A.svg(a, { mode: 'head' }) }));
       const st = A.stats(a);
-      $('#c-bars').replaceChildren(...[['Style', st.style], ['Drip', st.drip], ['Street cred', st.cred]].map(([l, n]) => {
-        const u = h('u'); u.style.width = (n / 20) * 100 + '%';
+      const earned = S.me ? work(S.me.id).pts : 0;
+      $('#c-bars').replaceChildren(...[['Style', st.style], ['Drip', st.drip], ['Street cred', st.cred + earned]].map(([l, n]) => {
+        const u = h('u'); u.style.width = Math.min(100, (n / 20) * 100) + '%';
         return h('div', { class: 'bar' }, h('span', { text: l }), h('i', null, u), h('span', { text: String(n) }));
-      }));
+      }), ...(earned ? [h('p', { class: 'fine', text: `Includes +${earned} street cred earned from tasks.` })] : []));
       const s = A.SLOTS[S.slot];
       $('#c-now').replaceChildren(h('span', null, h('small', { text: 'Changing: ' + s.label }), h('b', { text: s.opts.find((o) => o.id === a[s.key]).name })), h('small', { text: '← → to change · ↑ ↓ to pick' }));
       const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.f : '';
@@ -981,13 +1303,14 @@
       const r = await api.saveProfile({ display_name, role: $('#c-role').value.slice(0, 40), avatar: A.normalize(S.draft) });
       S.profiles.set(r.id, r); S.me = r;
       toast('Character saved', 'ok');
-      if (S.onboarding) { S.onboarding = false; S.view = 'board'; history.replaceState(null, '', '#board'); renderShell(); }
+      if (S.onboarding) { S.onboarding = false; S.view = 'board'; history.replaceState(null, '', '#board'); renderShell(); afterEnter(); }
       else renderChrome();
     } catch (e) { toast(errText(e), 'err'); } finally { btn.disabled = false; }
   }
 
   // ---------- boot ----------
   async function boot() {
+    registerSW();
     try {
       api.onAuth((ev, user) => {
         if (ev === 'PASSWORD_RECOVERY') return renderAuth('newpass');

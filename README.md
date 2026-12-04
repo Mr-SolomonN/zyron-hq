@@ -57,3 +57,29 @@ Open the HQ link → **Create account** with an email that's on the list → con
 - The file bucket is private. Each person uploads into their own folder, and downloads use short-lived signed links.
 - Everything people type is shown as text, never as code (no HTML injection). Characters are drawn only from a fixed list of options.
 - A strict Content Security Policy allows only this site's own scripts and Supabase. There are no trackers or third-party scripts, the site can't be embedded in other sites, and search engines are told not to index it.
+
+## Notifications, tagging, voice notes and street cred
+- **Notifications:** the first time someone opens HQ they get a "Turn on notifications" bar. Messages, @tags and #important posts notify them whenever HQ is open or in the background. On iPhone, notifications only work after **Share → Add to Home Screen** and opening HQ from the Home Screen (iOS 16.4 or newer).
+- **#important** posts pop up for everyone (also for people who were offline, next time they open HQ) and appear in **#general** inside a dark blue box.
+- **Tagging:** type `@` in the message box and pick a crew member. They get a "tagged you" notification.
+- **Voice notes:** tap the mic in the message box, then Send. Up to 3 minutes.
+- **Street cred:** earned on the Tasks board. Start a task +3, send it to review +6, finish it +10. Urgent tasks pay double. The leaderboards sit under the board.
+- **Daily nudge:** "Let's make some money" shows once a day from 08:00 to anyone with HQ open.
+
+### Notifications when HQ is closed (optional, ~15 minutes)
+Without this, notifications only arrive while HQ is open in a tab or the installed app. To reach closed apps too:
+1. Re-run `supabase/schema.sql` (adds the `push_subscriptions` table).
+2. Make keys: `npx web-push generate-vapid-keys`. Put the **public** key in `public/assets/config.js` as `vapidPublicKey`.
+3. With the Supabase CLI: `supabase secrets set VAPID_PUBLIC_KEY=... VAPID_PRIVATE_KEY=... HQ_PUSH_SECRET=<any long random text> VAPID_SUBJECT=mailto:you@example.com`, then `supabase functions deploy send-push --no-verify-jwt`.
+4. Supabase → **Database → Webhooks → Create**: table `messages`, event `Insert`, type *Supabase Edge Functions* → `send-push`, add header `x-hq-secret` with the same secret.
+5. Daily nudge at 08:00 South African time, in the SQL editor (fill in your project ref and secret):
+```sql
+create extension if not exists pg_cron;
+create extension if not exists pg_net;
+select cron.schedule('zyron-daily-nudge', '0 6 * * *', $$
+  select net.http_post(
+    url := 'https://YOUR-PROJECT-REF.supabase.co/functions/v1/send-push',
+    headers := '{"Content-Type":"application/json","x-hq-secret":"YOUR-SECRET"}'::jsonb,
+    body := '{"type":"daily"}'::jsonb) $$);
+```
+Everyone then taps "Turn on" once in HQ so their device is registered.

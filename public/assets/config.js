@@ -4,5 +4,7 @@
 // "secret" or "service_role" key here.
 window.ZYRON_CONFIG = {
   supabaseUrl: 'https://qtqhouqsyzifwxmqgfkd.supabase.co',
-  supabaseKey: 'sb_publishable_lJAaiFF9oMOpniCqFXpKdQ_bNYhMKhy'
+  supabaseKey: 'sb_publishable_lJAaiFF9oMOpniCqFXpKdQ_bNYhMKhy',
+  // Optional: paste your VAPID *public* key here to get notifications while HQ is closed (see README).
+  vapidPublicKey: ''
 };
