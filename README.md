@@ -41,7 +41,7 @@ Open the HQ link → **Create account** with an email that's on the list → con
 - **Add someone:** in Supabase **SQL Editor**, run `insert into public.allowed_emails values ('new.person@email.com');`
 - **Remove someone:** run `delete from public.allowed_emails where email = 'their@email.com';`. They lose access straight away, even if they're still signed in.
 - **Tasks:** drag cards between columns, or open a card to change its status, assign it, set a due date, or attach files. Only the person who created a task, or the person it's assigned to, can delete it.
-- **Chat:** three channels (#general, #clients, #ideas). Enter sends, Shift+Enter adds a new line. You can attach images and files.
+- **Chat:** four channels (#important for announcements, #general, #clients, #ideas). Enter sends, Shift+Enter adds a new line. You can attach images and files.
 - **Files:** drop anything up to 25 MB and link it to a task. Files are private: links expire after an hour and only work for signed-in crew.
 
 ## Good to know

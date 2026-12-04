@@ -9,7 +9,7 @@
   const root = document.getElementById('app');
   const toastBox = document.getElementById('toasts');
   const MAX_FILE = 25 * 1024 * 1024;
-  const CHANNELS = [['general', 'General'], ['clients', 'Clients'], ['ideas', 'Ideas']];
+  const CHANNELS = [['important', 'Important'], ['general', 'General'], ['clients', 'Clients'], ['ideas', 'Ideas']];
   const STATUSES = [['todo', 'To do'], ['doing', 'In progress'], ['review', 'Review'], ['done', 'Done']];
   const PRIORITIES = [['high', 'High'], ['medium', 'Medium'], ['low', 'Low']];
   const ROLES = ['Creative director', 'Graphic designer', 'Web developer', 'App developer', 'Social media', 'Photo and video', 'Sales and clients', 'Admin and finance', 'Marketing'];
@@ -81,7 +81,7 @@
   const S = {
     user: null, me: null, ready: false, entering: false, onboarding: false,
     profiles: new Map(), tasks: new Map(), files: new Map(), msgs: [],
-    online: new Set(), typing: new Map(), unread: { general: 0, clients: 0, ideas: 0 },
+    online: new Set(), typing: new Map(), unread: { important: 0, general: 0, clients: 0, ideas: 0 },
     view: 'board', channel: 'general', filter: 'all', q: '', live: false, pendingFile: null, draft: null, slot: 0
   };
   const nameOf = (id) => (S.profiles.get(id) || {}).display_name || 'Someone';
@@ -543,7 +543,7 @@
     return h('div', { class: 'chat' },
       h('nav', { class: 'channels panel', id: 'channels', 'aria-label': 'Channels' }),
       h('section', { class: 'convo panel', 'aria-label': 'Messages' },
-        h('div', { class: 'convo-head' }, h('b', { text: '#' + S.channel }), h('small', { text: { clients: 'Client work and updates', ideas: 'Ideas, inspo and experiments' }[S.channel] || 'Everything else' })),
+        h('div', { class: 'convo-head' }, h('b', { text: '#' + S.channel }), h('small', { text: { important: 'Announcements and must-reads', clients: 'Client work and updates', ideas: 'Ideas, inspo and experiments' }[S.channel] || 'Everything else' })),
         h('div', { class: 'msgs', id: 'msgs', tabindex: '0', 'aria-live': 'polite' }),
         h('div', { class: 'typing', id: 'typing' }),
         h('div', { class: 'pending hidden', id: 'pending' }),
@@ -553,7 +553,7 @@
   }
   function renderChannels() {
     const box = $('#channels'); if (!box) return;
-    box.replaceChildren(h('p', { class: 'lbl', text: 'Channels' }), ...CHANNELS.map(([id, label]) => h('button', { class: 'chan', type: 'button', 'aria-current': String(S.channel === id), onclick: () => { S.channel = id; S.unread[id] = 0; renderView(); } },
+    box.replaceChildren(h('p', { class: 'lbl', text: 'Channels' }), ...CHANNELS.map(([id, label]) => h('button', { class: 'chan' + (id === 'important' ? ' chan-important' : ''), type: 'button', 'aria-current': String(S.channel === id), onclick: () => { S.channel = id; S.unread[id] = 0; renderView(); } },
       '# ' + label, S.unread[id] && S.channel !== id ? h('span', { class: 'badge', text: String(S.unread[id]) }) : null)));
   }
   function renderPeople() {

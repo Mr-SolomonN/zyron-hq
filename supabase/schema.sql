@@ -188,7 +188,7 @@ create trigger files_guard before update on public.files
 -- ---------------------------------------------------------------------
 create table if not exists public.messages (
   id uuid primary key default gen_random_uuid(),
-  channel text not null check (channel in ('general', 'clients', 'ideas')),
+  channel text not null check (channel in ('important', 'general', 'clients', 'ideas')),
   user_id uuid not null default auth.uid() references public.profiles (id) on delete cascade,
   body text not null default '' check (char_length(body) <= 4000),
   file_id uuid references public.files (id) on delete cascade,
