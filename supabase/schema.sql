@@ -358,3 +358,48 @@ create policy "members manage own push subscriptions" on public.push_subscriptio
   for all to authenticated
   using (public.is_member() and user_id = (select auth.uid()))
   with check (public.is_member() and user_id = (select auth.uid()));
+-- ============================================================
+-- Leads: businesses found with the Leads tab (Google Maps) and
+-- the website check results. Google's terms only allow keeping
+-- place_id long-term, so refresh other details after ~30 days.
+-- ============================================================
+create table if not exists public.leads (
+  id uuid primary key default gen_random_uuid(),
+  place_id text unique,
+  name text not null check (char_length(name) between 1 and 200),
+  address text not null default '' check (char_length(address) <= 300),
+  phone text not null default '' check (char_length(phone) <= 40),
+  website text not null default '' check (char_length(website) <= 500),
+  maps_url text not null default '' check (char_length(maps_url) <= 500),
+  category text not null default '' check (char_length(category) <= 80),
+  rating numeric check (rating is null or rating between 0 and 5),
+  reviews integer check (reviews is null or reviews >= 0),
+  status text not null default 'new' check (status in ('new', 'contacted', 'proposal', 'won', 'lost')),
+  audit jsonb check (audit is null or pg_column_size(audit) < 60000),
+  audited_at timestamptz,
+  notes text not null default '' check (char_length(notes) <= 4000),
+  owner uuid references public.profiles (id) on delete set null,
+  created_by uuid default auth.uid() references public.profiles (id) on delete set null,
+  fetched_at timestamptz not null default now(),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+alter table public.leads enable row level security;
+drop trigger if exists leads_touch on public.leads;
+create trigger leads_touch before update on public.leads for each row execute function public.touch_updated_at();
+drop policy if exists "members read leads" on public.leads;
+create policy "members read leads" on public.leads for select to authenticated using (public.is_member());
+drop policy if exists "members add leads" on public.leads;
+create policy "members add leads" on public.leads for insert to authenticated with check (public.is_member() and created_by = (select auth.uid()));
+drop policy if exists "members update leads" on public.leads;
+create policy "members update leads" on public.leads for update to authenticated using (public.is_member()) with check (public.is_member());
+drop policy if exists "creator removes lead" on public.leads;
+create policy "creator removes lead" on public.leads for delete to authenticated using (public.is_member() and (created_by = (select auth.uid()) or owner = (select auth.uid())));
+do $$ begin
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'leads') then
+    alter publication supabase_realtime add table public.leads;
+  end if;
+end $$;
+-- The Google calls run in the Edge Function supabase/functions/lead-scout
+-- (deploy with: supabase functions deploy lead-scout) so the API key never
+-- reaches the browser. It needs the secret GOOGLE_MAPS_API_KEY.

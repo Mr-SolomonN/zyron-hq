@@ -13,7 +13,7 @@
   const STATUSES = [['todo', 'To do'], ['doing', 'In progress'], ['review', 'Review'], ['done', 'Done']];
   const PRIORITIES = [['high', 'Urgent'], ['medium', 'Medium'], ['low', 'Low']];
   const ROLES = ['Creative director', 'Graphic designer', 'Web developer', 'App developer', 'Social media', 'Photo and video', 'Sales and clients', 'Admin and finance', 'Marketing'];
-  const VIEWS = [['board', 'Tasks'], ['chat', 'Chat'], ['files', 'Files'], ['team', 'Crew'], ['arcade', 'Arcade'], ['me', 'My character']];
+  const VIEWS = [['board', 'Tasks'], ['chat', 'Chat'], ['files', 'Files'], ['team', 'Crew'], ['leads', 'Leads'], ['arcade', 'Arcade'], ['me', 'My character']];
   const TAG_COLORS = [['blue', 'Blue'], ['red', 'Red'], ['yellow', 'Yellow'], ['green', 'Green'], ['pink', 'Pink'], ['silver', 'Chrome']];
   // Street cred earned from work: starting a task, sending it to review and finishing it all pay out.
   // Urgent tasks pay double. Points come from the live board, so they can't be farmed by dragging cards back and forth.
@@ -71,6 +71,7 @@
     files: svgIcon('<path d="M4 6a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/>'),
     team: svgIcon('<circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><circle cx="17" cy="9" r="2.5"/><path d="M15.5 14.2c3 .2 5.5 2.6 5.5 5.8"/>'),
     me: svgIcon('<path d="M12 2.5l2.6 6.2 6.6.5-5 4.4 1.6 6.6L12 16.6l-5.8 3.6 1.6-6.6-5-4.4 6.6-.5z"/>'),
+    leads: svgIcon('<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21M10.5 7.5v6M7.5 10.5h6"/>'),
     arcade: svgIcon('<rect x="2.5" y="7" width="19" height="11" rx="5.5"/><path d="M7 10.5v4M5 12.5h4"/><circle cx="15.5" cy="11.5" r="1"/><circle cx="18" cy="13.5" r="1"/>'),
     clip: svgIcon('<path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7-7L13 4.5a3.4 3.4 0 0 1 4.8 4.8l-8.3 8.3a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6"/>'),
     plus: svgIcon('<path d="M12 5v14M5 12h14"/>'),
@@ -91,7 +92,7 @@
   // ---------- state ----------
   const S = {
     user: null, me: null, ready: false, entering: false, onboarding: false,
-    profiles: new Map(), tasks: new Map(), files: new Map(), msgs: [], scores: new Map(), tags: new Map(), isTagAdmin: false,
+    profiles: new Map(), tasks: new Map(), files: new Map(), msgs: [], scores: new Map(), tags: new Map(), isTagAdmin: false, leads: new Map(), leadTab: 'find', leadResults: [], leadQuery: { what: '', where: 'Gqeberha' }, leadFilter: 'all', leadNext: null, leadBusy: false,
     online: new Set(), typing: new Map(), unread: { important: 0, general: 0, clients: 0, ideas: 0 },
     view: 'board', channel: 'general', filter: 'all', q: '', live: false, pendingFile: null, draft: null, slot: 0
   };
@@ -135,15 +136,16 @@
       async isMember() { return !!must(await sb.rpc('is_member')); },
       async isTagAdmin() { const r = await sb.rpc('is_tag_admin'); return !r.error && !!r.data; },
       async loadAll() {
-        const [p, t, f, m, sc, tg] = await Promise.all([
+        const [p, t, f, m, sc, tg, ld] = await Promise.all([
           sb.from('profiles').select('*'),
           sb.from('tasks').select('*').order('created_at'),
           sb.from('files').select('*').order('created_at', { ascending: false }).limit(500),
           sb.from('messages').select('*').order('created_at', { ascending: false }).limit(400),
           sb.from('scores').select('*'),
-          sb.from('member_tags').select('*').order('created_at')
+          sb.from('member_tags').select('*').order('created_at'),
+          sb.from('leads').select('*').order('updated_at', { ascending: false }).limit(500)
         ]);
-        return { profiles: must(p), tasks: must(t), files: must(f), messages: must(m).reverse(), scores: sc.error ? [] : sc.data, tags: tg.error ? [] : tg.data };
+        return { profiles: must(p), tasks: must(t), files: must(f), messages: must(m).reverse(), scores: sc.error ? [] : sc.data, tags: tg.error ? [] : tg.data, leads: ld.error ? [] : ld.data };
       },
       async saveProfile(row) { return must(await sb.from('profiles').upsert({ id: uid, ...row }).select().single()); },
       async createTask(t) { return must(await sb.from('tasks').insert({ ...t, created_by: uid }).select().single()); },
@@ -180,6 +182,19 @@
         if (!sub || !sub.endpoint || !k) return;
         must(await sb.from('push_subscriptions').upsert({ user_id: uid, endpoint: sub.endpoint, p256dh: k.p256dh, auth: k.auth }, { onConflict: 'endpoint' }));
       },
+      async scout(body) {
+        const { data, error } = await sb.functions.invoke('lead-scout', { body });
+        if (error) { let msg = error.message; try { const j = await error.context.json(); if (j && j.error) msg = j.error; } catch (e) { /* keep message */ } throw new Error(msg); }
+        if (data && data.error) throw new Error(data.error);
+        return data;
+      },
+      async saveLead(row) {
+        const r = await sb.from('leads').insert({ ...row, created_by: uid }).select().single();
+        if (r.error && r.error.code === '23505') return must(await sb.from('leads').select('*').eq('place_id', row.place_id).single());
+        return must(r);
+      },
+      async updateLead(id, patch) { return must(await sb.from('leads').update(patch).eq('id', id).select().single()); },
+      async deleteLead(id) { const r = await sb.from('leads').delete({ count: 'exact' }).eq('id', id); if (r.error) throw r.error; if (r.count === 0) throw new Error('Only the person who saved or owns this lead can delete it.'); },
       async deleteFile(row) {
         const s = await sb.storage.from('team-files').remove([row.path]);
         if (s.error) throw s.error;
@@ -187,7 +202,7 @@
       },
       subscribe(onRow, onLive) {
         dbch = sb.channel('hq-db');
-        for (const table of ['tasks', 'messages', 'files', 'profiles', 'scores', 'member_tags']) dbch.on('postgres_changes', { event: '*', schema: 'public', table }, (p) => onRow(table, p.eventType, p.new, p.old));
+        for (const table of ['tasks', 'messages', 'files', 'profiles', 'scores', 'member_tags', 'leads']) dbch.on('postgres_changes', { event: '*', schema: 'public', table }, (p) => onRow(table, p.eventType, p.new, p.old));
         dbch.subscribe((st) => onLive(st === 'SUBSCRIBED'));
       },
       presence(onOnline, onTyping) {
@@ -245,6 +260,20 @@
       async addTag(user_id, label, color) { const r = { id: nid(), user_id, label, color, created_by: uid, created_at: stamp() }; db.tags.push(r); emit('member_tags', 'INSERT', r); return r; },
       async removeTag(id) { db.tags = db.tags.filter((t) => t.id !== id); emit('member_tags', 'DELETE', {}, { id }); },
       async savePush() {},
+      async scout(body) {
+        await new Promise((r) => setTimeout(r, 500));
+        if (body.action === 'search') return { nextPageToken: null, places: [
+          { place_id: 'sp1', name: 'Sample: Mama T Kota Spot', category: 'Restaurant', address: 'Sample address, Summerstrand', phone: '041 000 0001', website: '', maps_url: '', rating: 4.6, reviews: 212 },
+          { place_id: 'sp2', name: 'Sample: Fade Kings Barbers', category: 'Barber shop', address: 'Sample address, Newton Park', phone: '041 000 0002', website: '', maps_url: '', rating: 4.8, reviews: 96 },
+          { place_id: 'sp3', name: 'Sample: Coastal Plumbing', category: 'Plumber', address: 'Sample address, Walmer', phone: '041 000 0003', website: 'https://example.com', maps_url: '', rating: 4.1, reviews: 37 },
+          { place_id: 'sp4', name: 'Sample: Bloom Nail Studio', category: 'Nail salon', address: 'Sample address, Central', phone: '041 000 0004', website: 'http://example.org', maps_url: '', rating: 4.9, reviews: 154 }] };
+        return { url: body.url, finalUrl: body.url, reachable: true, status: 200, ok: true, ms: 2300, kb: 880, https: body.url.startsWith('https'), mixedContent: false, title: 'Home', titleLength: 4, metaDescription: '',
+          viewport: false, h1: 0, images: 14, imagesMissingAlt: 11, ogImage: false, structuredData: false, favicon: true, phoneLink: true, whatsapp: false, emailLink: true, form: false, facebook: true, instagram: false,
+          mapEmbed: false, lang: false, noindex: false, copyrightYear: 2019, builder: 'Wix', psi: { performance: 31, seo: 68, accessibility: 72, bestPractices: 78, lcp: '7.9 s', fcp: '3.1 s', cls: '0.21' }, checkedAt: stamp() };
+      },
+      async saveLead(row) { const r = { id: nid(), status: 'new', notes: '', owner: null, audit: null, ...row, created_by: uid, created_at: stamp(), updated_at: stamp() }; db.leads = db.leads || []; db.leads.push(r); emit('leads', 'INSERT', r); return r; },
+      async updateLead(id, patch) { db.leads = db.leads || []; const i = db.leads.findIndex((l) => l.id === id); const r = { ...db.leads[i], ...patch, updated_at: stamp() }; db.leads[i] = r; emit('leads', 'UPDATE', r); return r; },
+      async deleteLead(id) { db.leads = (db.leads || []).filter((l) => l.id !== id); emit('leads', 'DELETE', {}, { id }); },
       async saveProfile(row) { const had = db.profiles.has(uid); const p = { id: uid, ...row, updated_at: stamp() }; db.profiles.set(uid, p); emit('profiles', had ? 'UPDATE' : 'INSERT', p); return p; },
       async createTask(t) { const r = { id: nid(), description: '', status: 'todo', priority: 'medium', assignee: null, due_date: null, ...t, created_by: uid, created_at: stamp(), updated_at: stamp() }; db.tasks.set(r.id, r); emit('tasks', 'INSERT', r); return r; },
       async updateTask(id, patch) { const r = { ...db.tasks.get(id), ...patch, updated_at: stamp() }; db.tasks.set(id, r); emit('tasks', 'UPDATE', r); return r; },
@@ -294,6 +323,7 @@
   }
   function onRowExtra(table, type, row, old) {
     if (table === 'scores' && row && row.user_id) { S.scores.set(row.user_id + ':' + row.game, row); renderLeaderboard(); }
+    if (table === 'leads') { if (type === 'DELETE') S.leads.delete(old.id); else if (row && row.id) S.leads.set(row.id, row); if (S.view === 'leads' && !(leadDlg && leadDlg.open) && !(document.activeElement && document.activeElement.closest('.lead-search'))) renderView(); }
     if (table === 'member_tags') { if (type === 'DELETE') S.tags.delete(old.id); else if (row && row.id) S.tags.set(row.id, row); refresh(['team', 'chat']); }
   }
   function onOnline(set) { S.online = set; renderChrome(); refresh(['team']); if (S.view === 'chat') renderPeople(); }
@@ -395,6 +425,7 @@
       S.msgs = d.messages;
       S.scores = new Map((d.scores || []).map((r) => [r.user_id + ':' + r.game, r]));
       S.tags = new Map((d.tags || []).map((r) => [r.id, r]));
+      S.leads = new Map((d.leads || []).map((r) => [r.id, r]));
       S.isTagAdmin = await api.isTagAdmin();
       S.me = S.profiles.get(api.me()) || null;
       api.subscribe(onRow, setLive);
@@ -454,7 +485,7 @@
     if (!v) return;
     stopArcade();
     recStop(true);
-    const fn = { board: viewBoard, chat: viewChat, files: viewFiles, team: viewTeam, arcade: viewArcade, me: viewCreator }[S.view] || viewBoard;
+    const fn = { board: viewBoard, chat: viewChat, files: viewFiles, team: viewTeam, leads: viewLeads, arcade: viewArcade, me: viewCreator }[S.view] || viewBoard;
     v.replaceChildren(fn());
     if (S.view === 'chat') { renderMsgs(true); clearUnread(); renderChrome(); }
   }
@@ -1035,6 +1066,200 @@
       row.append(add);
     }
     return row;
+  }
+
+  // ---------- leads ----------
+  const LEAD_STATUS = [['new', 'New'], ['contacted', 'Contacted'], ['proposal', 'Proposal sent'], ['won', 'Won'], ['lost', 'Lost']];
+  const safeHref = (u) => (/^https?:\/\//i.test(u || '') ? u : null);
+  const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return u || ''; } };
+  const leadByPlace = (pid) => [...S.leads.values()].find((l) => l.place_id === pid);
+  const FOOD_BEAUTY = /restaurant|food|kota|take ?away|cafe|coffee|bakery|catering|salon|barber|hair|nail|beauty|spa|lash/i;
+
+  function analyze(lead) {
+    const a = lead.audit, issues = [], notes = [];
+    const add = (w, title, why) => issues.push({ w, title, why });
+    if (!lead.website) {
+      add(60, 'No website', "When people find you on Google there's nowhere to see your prices, menu or work, or to book. Many will pick a competitor who has one.");
+    } else if (!a) {
+      return { score: null, issues: [], notes: ['Run the website check to see what to improve.'], pkg: null };
+    } else if (!a.reachable) {
+      add(60, "Website doesn't load", 'Customers who click the link on Google get an error or a blank page.');
+    } else {
+      const p = a.psi || {};
+      if (a.status >= 400) add(50, `Website shows an error (${a.status})`, 'Visitors see an error page instead of the business.');
+      if (a.noindex) add(25, 'Hidden from Google', 'The site tells Google not to list it, so it never shows up in searches.');
+      if (!a.viewport) add(20, 'Not built for phones', 'Most customers browse on their phone, and this site shows the desktop layout shrunk down, which is hard to read and tap.');
+      if (p.performance != null && p.performance < 50) add(20, `Slow on phones (${p.performance}/100)`, `The main content takes ${p.lcp || 'several seconds'} to show on a phone. Many visitors leave before it loads.`);
+      else if (p.performance != null && p.performance < 90) add(8, `Could be faster on phones (${p.performance}/100)`, `The main content takes ${p.lcp || 'a few seconds'} to appear on a phone.`);
+      if (!a.https) add(15, 'Not secure', 'There is no padlock, so browsers warn visitors the site is "Not secure", which scares off customers.');
+      if (a.mixedContent) add(5, 'Mixed secure and insecure files', 'Parts of the page load insecurely, which can trigger browser warnings.');
+      if ((p.seo != null && p.seo < 80) || !a.title || !a.metaDescription) {
+        const why = [!a.metaDescription && 'there is no search description', (!a.title || a.titleLength < 15) && 'the page title is missing or too short'].filter(Boolean).join(' and ');
+        add(10, 'Hard to find on Google' + (p.seo != null ? ` (SEO ${p.seo}/100)` : ''), (why ? why[0].toUpperCase() + why.slice(1) + ', so ' : '') + 'Google has little to show people searching for this kind of business.');
+      }
+      if (!a.whatsapp && !a.phoneLink) add(10, 'No one-tap WhatsApp or call button', 'Customers have to copy numbers by hand. A tap-to-WhatsApp button turns visitors into enquiries.');
+      else if (!a.whatsapp) add(6, 'No WhatsApp button', 'Most local customers prefer WhatsApp to calling. A one-tap button gets more enquiries.');
+      if (a.copyrightYear && a.copyrightYear < new Date().getFullYear() - 1) add(6, `Looks out of date (© ${a.copyrightYear})`, 'An old year in the footer makes people wonder if the business is still open.');
+      if (p.accessibility != null && p.accessibility < 70) add(6, `Hard for some people to use (${p.accessibility}/100)`, 'Small text, low contrast or missing labels make it harder to read, especially on phones.');
+      if (!a.ogImage) add(4, 'Plain link previews', 'When the link is shared on WhatsApp or Facebook it shows up without an image.');
+      if (a.images > 3 && a.imagesMissingAlt / a.images > 0.5) add(3, 'Images missing descriptions', 'Google and screen readers can\'t tell what the photos show.');
+      if (!a.structuredData) add(3, "Google can't read the business details", 'Hours, address and reviews aren\'t marked up, so Google shows less in search results.');
+      if (!a.favicon) add(2, 'No tab icon', 'The browser tab shows a blank icon instead of the logo.');
+      if (a.builder && /Wix|GoDaddy|Weebly|Google Sites|Jimdo/.test(a.builder)) notes.push(`Built with ${a.builder}. These builders are often slower and harder to customise.`);
+      if (a.ms > 3000) notes.push(`The page took ${(a.ms / 1000).toFixed(1)} s to download.`);
+    }
+    issues.sort((x, y) => y.w - x.w);
+    const score = Math.max(0, 100 - issues.reduce((t, i) => t + i.w, 0));
+    let pkg;
+    if (!lead.website) pkg = FOOD_BEAUTY.test(lead.category + ' ' + lead.name) ? 'WhatsApp glow-up + Launch' : 'Launch';
+    else if (score < 55) pkg = 'Launch (website rebuild)';
+    else if (issues.some((i) => /WhatsApp/.test(i.title))) pkg = 'WhatsApp glow-up';
+    else pkg = 'Website care and improvements';
+    return { score, issues, notes, pkg };
+  }
+
+  function proposal(lead) {
+    const r = analyze(lead);
+    const me = (S.me && S.me.display_name) || 'the Zyron team';
+    const trust = lead.rating ? ` You've already earned ${lead.rating}★ from ${lead.reviews || 'your'} reviews on Google, so people clearly like what you do.` : '';
+    const lines = [`Hi ${lead.name} team,`, '', `My name is ${me} from Zyron Studios, a local studio that designs and builds websites, apps and graphics.`];
+    if (!lead.website) {
+      lines.push('', `We came across ${lead.name} on Google Maps and noticed you don't have a website yet.${trust} Right now, when someone finds you online, there's nowhere for them to see what you offer, check prices or get in touch in one tap.`);
+    } else {
+      lines.push('', `We had a look at your website (${hostOf(lead.website)}) and noticed a few things that could be costing you customers:`);
+      r.issues.slice(0, 5).forEach((i) => lines.push(`• ${i.title}: ${i.why}`));
+    }
+    lines.push('', 'What we would do:');
+    const fix = {
+      'No website': 'Build a fast, mobile-first website with your services, prices and photos',
+      'Not built for phones': 'Rebuild the site so it looks and works great on phones',
+      'Not secure': 'Move the site to secure hosting with the padlock (HTTPS)',
+      'Hard to find on Google': 'Set up your titles, descriptions and Google Business Profile so you show up in local searches',
+      'No one-tap WhatsApp or call button': 'Add one-tap WhatsApp and call buttons on every page',
+      'No WhatsApp button': 'Add a one-tap WhatsApp button and a simple order or booking page'
+    };
+    const todo = new Set();
+    r.issues.forEach((i) => { const k = Object.keys(fix).find((f) => i.title.startsWith(f)); if (k) todo.add(fix[k]); else if (/Slow|faster/.test(i.title)) todo.add('Make the site load in under 3 seconds on a phone'); else if (/out of date/.test(i.title)) todo.add('Refresh the design and content so it looks current'); });
+    if (!lead.website) { todo.add('Add one-tap WhatsApp and call buttons'); todo.add('Connect it to your Google Maps listing so customers find it'); }
+    [...todo].slice(0, 5).forEach((t) => lines.push(`• ${t}`));
+    lines.push('', `We'd suggest our ${r.pkg} package. We'd love to show you a quick free mock-up first. Would you be open to a 10-minute chat this week?`, '', `${me}`, 'Zyron Studios', 'zyron-studios.netlify.app · wearezyronstudios@gmail.com');
+    return lines.join('\n');
+  }
+
+  async function runSearch(more) {
+    if (S.leadBusy) return;
+    const what = S.leadQuery.what.trim();
+    if (!what) { const i = $('#l-what'); if (i) { i.classList.remove('bad'); void i.offsetWidth; i.classList.add('bad'); i.focus(); } return; }
+    S.leadBusy = true; renderView();
+    try {
+      const r = await api.scout({ action: 'search', what, where: S.leadQuery.where.trim(), pageToken: more ? S.leadNext : '' });
+      S.leadResults = more ? S.leadResults.concat(r.places || []) : (r.places || []);
+      S.leadNext = r.nextPageToken || null;
+      if (!S.leadResults.length) toast('No businesses found. Try a different search.');
+    } catch (e) { toast(errText(e), 'err'); } finally { S.leadBusy = false; renderView(); }
+  }
+  async function saveLead(place) {
+    const have = leadByPlace(place.place_id);
+    if (have) return have;
+    const row = { place_id: place.place_id, name: String(place.name).slice(0, 200), address: String(place.address || '').slice(0, 300), phone: String(place.phone || '').slice(0, 40), website: String(place.website || '').slice(0, 500), maps_url: String(place.maps_url || '').slice(0, 500), category: String(place.category || '').slice(0, 80), rating: place.rating, reviews: place.reviews };
+    const r = await api.saveLead(row); S.leads.set(r.id, r); return r;
+  }
+  async function auditLead(lead) {
+    if (!lead.website) return lead;
+    toast('Checking the website. This can take up to a minute…');
+    const a = await api.scout({ action: 'audit', url: lead.website });
+    const r = await api.updateLead(lead.id, { audit: a, audited_at: new Date().toISOString() });
+    S.leads.set(r.id, r); return r;
+  }
+
+  function viewLeads() {
+    const tabs = h('div', { class: 'seg', role: 'group', 'aria-label': 'Leads' },
+      h('button', { type: 'button', 'aria-pressed': String(S.leadTab === 'find'), text: 'Find businesses', onclick: () => { S.leadTab = 'find'; renderView(); } }),
+      h('button', { type: 'button', 'aria-pressed': String(S.leadTab === 'pipeline'), text: `Pipeline (${S.leads.size})`, onclick: () => { S.leadTab = 'pipeline'; renderView(); } }));
+    return h('div', { class: 'leads' }, h('div', { class: 'toolbar' }, tabs), S.leadTab === 'find' ? leadFind() : leadPipeline());
+  }
+  function leadFind() {
+    const what = h('input', { type: 'search', id: 'l-what', placeholder: 'e.g. salons, kota, plumbers, dentists', maxlength: 80, value: S.leadQuery.what, oninput: (e) => { S.leadQuery.what = e.target.value; } });
+    const where = h('input', { type: 'search', id: 'l-where', placeholder: 'Area or city', maxlength: 80, value: S.leadQuery.where, oninput: (e) => { S.leadQuery.where = e.target.value; } });
+    const form = h('form', { class: 'lead-search panel', onsubmit: (e) => { e.preventDefault(); runSearch(false); } },
+      h('label', { class: 'field', for: 'l-what' }, h('span', { text: 'What kind of business' }), what),
+      h('label', { class: 'field', for: 'l-where' }, h('span', { text: 'Where' }), where),
+      h('button', { class: 'btn blue', type: 'submit', disabled: S.leadBusy }, h('span', { svg: ICON.leads }), S.leadBusy ? 'Searching…' : 'Find businesses'));
+    const res = S.leadResults;
+    const none = res.filter((p) => !p.website).length;
+    const filt = h('div', { class: 'seg', role: 'group', 'aria-label': 'Filter' }, [['all', `All (${res.length})`], ['none', `No website (${none})`], ['has', `Has website (${res.length - none})`]].map(([k, l]) =>
+      h('button', { type: 'button', 'aria-pressed': String(S.leadFilter === k), text: l, onclick: () => { S.leadFilter = k; renderView(); } })));
+    const shown = res.filter((p) => S.leadFilter === 'all' || (S.leadFilter === 'none' ? !p.website : !!p.website));
+    const list = h('div', { class: 'lead-list' }, shown.map((p) => {
+      const saved = leadByPlace(p.place_id);
+      const maps = safeHref(p.maps_url), site = safeHref(p.website);
+      return h('article', { class: 'lead panel' + (p.website ? '' : ' hot') },
+        h('div', { class: 'lead-top' }, h('h3', { text: p.name }), p.website ? h('span', { class: 'tag low', text: 'Has website' }) : h('span', { class: 'tag high', text: 'No website' })),
+        h('p', { class: 'fine', text: [p.category, p.rating ? `${p.rating}★ (${p.reviews || 0})` : ''].filter(Boolean).join(' · ') }),
+        h('p', { class: 'fine', text: [p.address, p.phone].filter(Boolean).join(' · ') }),
+        site ? h('a', { class: 'lead-site', href: site, target: '_blank', rel: 'noopener noreferrer', text: hostOf(site) }) : null,
+        h('div', { class: 'lead-acts' },
+          h('button', { class: 'btn sm' + (saved ? '' : ' blue'), type: 'button', text: saved ? 'Open lead' : 'Save lead', onclick: async () => { try { const l = await saveLead(p); openLead(l.id); } catch (e) { toast(errText(e), 'err'); } } }),
+          p.website ? h('button', { class: 'btn sm', type: 'button', text: 'Check website', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; b.textContent = 'Checking…'; try { let l = await saveLead(p); l = await auditLead(l); openLead(l.id); } catch (err) { toast(errText(err), 'err'); b.disabled = false; b.textContent = 'Check website'; } } }) : null,
+          maps ? h('a', { class: 'btn sm ghost', href: maps, target: '_blank', rel: 'noopener noreferrer', text: 'Google Maps' }) : null));
+    }));
+    return h('div', null, form,
+      res.length ? h('div', { class: 'toolbar' }, filt, h('span', { class: 'fine', text: 'Results from Google Maps' })) : h('p', { class: 'empty', text: 'Search for a type of business and area. Businesses without a website are flagged in red. Those are your easiest pitches.' }),
+      list,
+      S.leadNext ? h('button', { class: 'btn', type: 'button', text: 'Load more', disabled: S.leadBusy, onclick: () => runSearch(true) }) : null);
+  }
+  function leadPipeline() {
+    const leads = [...S.leads.values()].sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
+    if (!leads.length) return h('p', { class: 'empty', text: 'No saved leads yet. Find businesses and save the ones you want to pitch.' });
+    return h('div', { class: 'pipe' }, LEAD_STATUS.map(([st, label]) => {
+      const list = leads.filter((l) => l.status === st);
+      return h('section', { class: 'col', 'aria-label': label }, h('div', { class: 'col-head' }, label, h('span', { class: 'count', text: String(list.length) })),
+        h('div', { class: 'col-list' }, list.length ? list.map((l) => { const r = analyze(l); return h('button', { class: 'card', type: 'button', onclick: () => openLead(l.id) },
+          h('h3', { text: l.name }),
+          h('span', { class: 'meta' }, l.website ? h('span', { class: 'tag low', text: hostOf(l.website) }) : h('span', { class: 'tag high', text: 'No website' }),
+            r.score != null ? h('span', { class: 'tag ' + (r.score < 50 ? 'high' : r.score < 80 ? 'medium' : 'low'), text: `Health ${r.score}` }) : null,
+            l.owner ? headEl(l.owner, 'xs') : null)); }) : h('p', { class: 'empty', text: '—' })));
+    }));
+  }
+
+  let leadDlg = null;
+  function openLead(id) {
+    const l = S.leads.get(id);
+    if (!l) return;
+    if (leadDlg) leadDlg.remove();
+    const r = analyze(l), a = l.audit;
+    const status = h('select', { id: 'ld-status', 'aria-label': 'Status' }, LEAD_STATUS.map(([v, t]) => h('option', { value: v, text: t, selected: l.status === v })));
+    const owner = h('select', { id: 'ld-owner', 'aria-label': 'Owner' }, h('option', { value: '', text: 'Nobody yet' }), [...S.profiles.values()].map((p) => h('option', { value: p.id, text: p.display_name, selected: l.owner === p.id })));
+    const notes = h('textarea', { id: 'ld-notes', maxlength: 4000, value: l.notes || '', placeholder: 'Who you spoke to, what they said, next step…' });
+    const prop = h('textarea', { id: 'ld-prop', class: 'prop', value: proposal(l), 'aria-label': 'Proposal draft' });
+    const ring = (label, v) => h('div', { class: 'ring ' + (v == null ? '' : v < 50 ? 'bad' : v < 90 ? 'mid' : 'good') }, h('b', { text: v == null ? '–' : String(v) }), h('small', { text: label }));
+    const site = safeHref(l.website), maps = safeHref(l.maps_url);
+    const checks = a && a.reachable ? [['Secure (HTTPS)', a.https], ['Works on phones', a.viewport], ['WhatsApp button', a.whatsapp], ['Call button', a.phoneLink], ['Search description', !!a.metaDescription], ['Link preview image', a.ogImage], ['Business details for Google', a.structuredData], ['Up to date', !(a.copyrightYear && a.copyrightYear < new Date().getFullYear() - 1)]] : [];
+    const body = h('form', { method: 'dialog', onsubmit: async (e) => {
+      e.preventDefault();
+      try { const u = await api.updateLead(l.id, { status: status.value, owner: owner.value || null, notes: notes.value.slice(0, 4000) }); S.leads.set(u.id, u); leadDlg.close(); renderView(); toast('Lead saved', 'ok'); } catch (err) { toast(errText(err), 'err'); }
+    } },
+      h('div', { class: 'modal-head' }, h('h2', { text: l.name }), h('button', { class: 'btn icon ghost', type: 'button', 'aria-label': 'Close', text: '✕', onclick: () => leadDlg.close() })),
+      h('p', { class: 'fine', text: [l.category, l.rating ? `${l.rating}★ from ${l.reviews || 0} Google reviews` : '', l.address, l.phone].filter(Boolean).join(' · ') }),
+      h('p', { class: 'lead-links' }, site ? h('a', { href: site, target: '_blank', rel: 'noopener noreferrer', text: 'Website: ' + hostOf(site) }) : h('span', { class: 'tag high', text: 'No website' }), maps ? h('a', { href: maps, target: '_blank', rel: 'noopener noreferrer', text: 'Google Maps' }) : null),
+      h('div', { class: 'grid2' }, h('label', { class: 'field', for: 'ld-status' }, h('span', { text: 'Status' }), status), h('label', { class: 'field', for: 'ld-owner' }, h('span', { text: 'Owner' }), owner)),
+      l.website ? h('section', { class: 'audit' },
+        h('div', { class: 'audit-head' }, h('h3', { text: 'Website check' }), h('button', { class: 'btn sm', type: 'button', text: a ? 'Check again' : 'Check website', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; b.textContent = 'Checking…'; try { await auditLead(S.leads.get(l.id)); openLead(l.id); } catch (err) { toast(errText(err), 'err'); b.disabled = false; b.textContent = 'Check website'; } } })),
+        a ? h('div', { class: 'rings' }, ring('Health', r.score), ring('Speed', a.psi && a.psi.performance), ring('Google SEO', a.psi && a.psi.seo), ring('Access', a.psi && a.psi.accessibility)) : h('p', { class: 'fine', text: 'Not checked yet.' }),
+        a && !a.psi && a.reachable ? h('p', { class: 'fine', text: "Google's speed test didn't respond this time, so speed scores are missing." }) : null,
+        checks.length ? h('ul', { class: 'checks' }, checks.map(([t, ok]) => h('li', { class: ok ? 'ok' : 'no' }, h('span', { text: ok ? '✓' : '✗' }), t))) : null) : null,
+      r.issues.length ? h('section', { class: 'issues' }, h('h3', { text: 'What to pitch' }), h('ol', null, r.issues.slice(0, 6).map((i) => h('li', null, h('b', { text: i.title }), h('span', { text: ' ' + i.why })))), r.notes.map((n) => h('p', { class: 'fine', text: n }))) : null,
+      r.pkg ? h('p', { class: 'pkg' }, 'Suggested package: ', h('b', { text: r.pkg })) : null,
+      h('div', { class: 'field' }, h('span', { text: 'Proposal draft (edit before sending)' }), prop,
+        h('div', { class: 'lead-acts' }, h('button', { class: 'btn sm blue', type: 'button', text: 'Copy proposal', onclick: async () => { try { await navigator.clipboard.writeText(prop.value); toast('Proposal copied', 'ok'); } catch (e) { prop.select(); toast('Press Ctrl+C to copy'); } } }),
+          h('button', { class: 'btn sm ghost', type: 'button', text: 'Rewrite from latest check', onclick: () => { prop.value = proposal(S.leads.get(l.id)); } }))),
+      h('label', { class: 'field', for: 'ld-notes' }, h('span', { text: 'Notes' }), notes),
+      h('div', { class: 'modal-foot' },
+        h('button', { class: 'btn danger left', type: 'button', text: 'Delete', onclick: async () => { if (!confirmInline(body, 'Delete this lead?')) return; try { await api.deleteLead(l.id); S.leads.delete(l.id); leadDlg.close(); renderView(); } catch (err) { toast(errText(err), 'err'); } } }),
+        h('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => leadDlg.close() }), h('button', { class: 'btn blue', type: 'submit', text: 'Save' })));
+    leadDlg = h('dialog', { class: 'modal wide' }, body);
+    document.body.append(leadDlg);
+    leadDlg.showModal();
   }
 
   // ---------- arcade ----------
