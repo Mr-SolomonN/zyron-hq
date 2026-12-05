@@ -1,4 +1,5 @@
-// Zyron HQ lead scout: finds local businesses with TomTom (free, no card) and audits their websites.
+// Zyron HQ lead scout: finds local businesses with TomTom (free, no card), audits their websites
+// and finds the contact emails they publish on them.
 // Secrets (Supabase > Edge Functions > Secrets): TOMTOM_API_KEY and PAGESPEED_API_KEY (both free).
 // Only signed-in crew members (on allowed_emails) can call it.
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -27,6 +28,7 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     if (body.action === "search") return json(await search(clip(body.what, 80), clip(body.where, 80), clip(body.pageToken, 400)));
     if (body.action === "audit") return json(await audit(clip(body.url, 500)));
+    if (body.action === "contacts") return json(await contacts(Array.isArray(body.urls) ? body.urls.slice(0, 8).map((x: unknown) => clip(x, 500)) : []));
     return json({ error: "Unknown action" }, 400);
   } catch (e) {
     return json({ error: e instanceof Error ? e.message : String(e) }, 500);
@@ -134,10 +136,78 @@ async function pagespeed(url: string) {
   } catch { return null; } finally { clearTimeout(timer); }
 }
 
+// ---------- emails published on the business's own website ----------
+const JUNK_EMAIL = /\.(?:png|jpe?g|gif|webp|svg|css|js)$|@(?:[\w.-]*\.)?(?:example|domain|yourdomain|yoursite|sentry|wixpress)\.|^(?:name|yourname|youremail|email|user|username|test|someone)@/i;
+function decodeEntities(s: string) {
+  return s.replace(/&#(\d+);/g, (_, d) => String.fromCharCode(Number(d)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/&commat;/gi, "@").replace(/&period;/gi, ".");
+}
+function cfDecode(hex: string) { // Cloudflare hides emails as data-cfemail="..."
+  const k = parseInt(hex.slice(0, 2), 16);
+  let out = "";
+  for (let i = 2; i + 1 < hex.length; i += 2) out += String.fromCharCode(parseInt(hex.slice(i, i + 2), 16) ^ k);
+  return out;
+}
+function extractEmails(html: string, host: string): string[] {
+  const text = decodeEntities(html);
+  const found: string[] = [];
+  for (const m of text.matchAll(/data-cfemail=["']([0-9a-f]{4,200})["']/gi)) found.push(cfDecode(m[1]));
+  for (const m of text.matchAll(/mailto:([^"'?\s>]+)/gi)) { try { found.push(decodeURIComponent(m[1])); } catch { found.push(m[1]); } }
+  for (const m of text.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}/g)) found.push(m[0]);
+  const site = host.toLowerCase().replace(/^www\./, "");
+  const own = (e: string) => e.endsWith("@" + site) || e.endsWith("." + site);
+  return [...new Set(found.map((e) => e.trim().toLowerCase().replace(/^(?:%20|u003[ce])+/, "").replace(/^\.+|\.+$/g, "")))]
+    .filter((e) => e.length <= 120 && /^[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}$/.test(e) && !JUNK_EMAIL.test(e))
+    .sort((x, y) => Number(own(y)) - Number(own(x)))
+    .slice(0, 5);
+}
+function findContactUrl(html: string, base: URL): URL | null {
+  const home = base.hostname.replace(/^www\./, "");
+  for (const m of html.matchAll(/<a\b[^>]*?href=["']([^"'#]+)["'][^>]*>([\s\S]{0,300}?)<\/a>/gi)) {
+    if (!/contact|get-in-touch|reach-us/i.test(m[1] + " " + m[2].replace(/<[^>]+>/g, " "))) continue;
+    try {
+      const u = new URL(decodeEntities(m[1]), base);
+      if (!/^https?:$/.test(u.protocol) || u.hostname.replace(/^www\./, "") !== home) continue;
+      return safeUrl(u.toString());
+    } catch { continue; }
+  }
+  return null;
+}
+async function contactsFor(html: string, finalUrl: string) {
+  const base = new URL(finalUrl);
+  let emails = extractEmails(html, base.hostname);
+  let contactPage: string | null = null;
+  if (!emails.length) {
+    const c = findContactUrl(html, base);
+    if (c) {
+      contactPage = c.toString();
+      const p = await fetchPage(c).catch(() => null);
+      if (p) emails = extractEmails(p.html, base.hostname);
+    }
+  }
+  return { emails, contactPage };
+}
+async function contacts(urls: string[]) {
+  const results: Record<string, { emails: string[]; error?: string }> = {};
+  await Promise.all(urls.filter(Boolean).map(async (raw) => {
+    try {
+      const page = await fetchPage(safeUrl(raw));
+      results[raw] = { emails: (await contactsFor(page.html, page.finalUrl || raw)).emails };
+    } catch {
+      results[raw] = { emails: [], error: "Couldn't open the website" };
+    }
+  }));
+  return { results };
+}
+
 async function audit(raw: string) {
   const u = safeUrl(raw);
-  const [page, psi] = await Promise.all([fetchPage(u).catch((e) => ({ error: String(e?.message || e) })), pagespeed(u.toString())]);
-  if ("error" in page) return { url: u.toString(), reachable: false, error: "The website didn't load", psi, checkedAt: new Date().toISOString() };
+  const psiP = pagespeed(u.toString());
+  const page = await fetchPage(u).catch((e) => ({ error: String(e?.message || e) }));
+  if ("error" in page) return { url: u.toString(), reachable: false, error: "The website didn't load", psi: await psiP, emails: [], checkedAt: new Date().toISOString() };
+  const found = await contactsFor(page.html, page.finalUrl || u.toString()).catch(() => ({ emails: [] as string[], contactPage: null }));
+  const psi = await psiP;
   const html = page.html;
   const low = html.toLowerCase();
   const get = (re: RegExp) => (html.match(re)?.[1] ?? "").replace(/\s+/g, " ").trim();
@@ -169,6 +239,7 @@ async function audit(raw: string) {
     noindex: /<meta[^>]+name=["']robots["'][^>]*noindex/i.test(html),
     copyrightYear: years.length ? Math.max(...years) : null,
     builder,
+    emails: found.emails, contactPage: found.contactPage,
     psi,
     checkedAt: new Date().toISOString(),
   };

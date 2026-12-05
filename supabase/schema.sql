@@ -384,6 +384,7 @@ create table if not exists public.leads (
   updated_at timestamptz not null default now()
 );
 alter table public.leads enable row level security;
+alter table public.leads add column if not exists email text not null default '' check (char_length(email) <= 200);
 drop trigger if exists leads_touch on public.leads;
 create trigger leads_touch before update on public.leads for each row execute function public.touch_updated_at();
 drop policy if exists "members read leads" on public.leads;

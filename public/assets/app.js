@@ -92,7 +92,7 @@
   // ---------- state ----------
   const S = {
     user: null, me: null, ready: false, entering: false, onboarding: false,
-    profiles: new Map(), tasks: new Map(), files: new Map(), msgs: [], scores: new Map(), tags: new Map(), isTagAdmin: false, leads: new Map(), leadTab: 'find', leadResults: [], leadQuery: { what: '', where: 'Gqeberha' }, leadFilter: 'all', leadNext: null, leadBusy: false,
+    profiles: new Map(), tasks: new Map(), files: new Map(), msgs: [], scores: new Map(), tags: new Map(), isTagAdmin: false, leads: new Map(), leadEmails: new Map(), leadTab: 'find', leadResults: [], leadQuery: { what: '', where: 'Gqeberha' }, leadFilter: 'all', leadNext: null, leadBusy: false,
     online: new Set(), typing: new Map(), unread: { important: 0, general: 0, clients: 0, ideas: 0 },
     view: 'board', channel: 'general', filter: 'all', q: '', live: false, pendingFile: null, draft: null, slot: 0
   };
@@ -262,6 +262,7 @@
       async savePush() {},
       async scout(body) {
         await new Promise((r) => setTimeout(r, 500));
+        if (body.action === 'contacts') return { results: Object.fromEntries(body.urls.map((u) => [u, { emails: /example\.com/.test(u) ? ['info@example.com', 'owner@gmail.com'] : [] }])) };
         if (body.action === 'search') return { nextPageToken: null, places: [
           { place_id: 'sp1', name: 'Sample: Mama T Kota Spot', category: 'Restaurant', address: 'Sample address, Summerstrand', phone: '041 000 0001', website: '', maps_url: 'https://www.google.com/maps/search/?api=1&query=Mama+T+Kota+Summerstrand', rating: null, reviews: null },
           { place_id: 'sp2', name: 'Sample: Fade Kings Barbers', category: 'Barber shop', address: 'Sample address, Newton Park', phone: '041 000 0002', website: '', maps_url: '', rating: null, reviews: null },
@@ -269,7 +270,7 @@
           { place_id: 'sp4', name: 'Sample: Bloom Nail Studio', category: 'Nail salon', address: 'Sample address, Central', phone: '041 000 0004', website: 'http://example.org', maps_url: '', rating: null, reviews: null }] };
         return { url: body.url, finalUrl: body.url, reachable: true, status: 200, ok: true, ms: 2300, kb: 880, https: body.url.startsWith('https'), mixedContent: false, title: 'Home', titleLength: 4, metaDescription: '',
           viewport: false, h1: 0, images: 14, imagesMissingAlt: 11, ogImage: false, structuredData: false, favicon: true, phoneLink: true, whatsapp: false, emailLink: true, form: false, facebook: true, instagram: false,
-          mapEmbed: false, lang: false, noindex: false, copyrightYear: 2019, builder: 'Wix', psi: { performance: 31, seo: 68, accessibility: 72, bestPractices: 78, lcp: '7.9 s', fcp: '3.1 s', cls: '0.21' }, checkedAt: stamp() };
+          mapEmbed: false, lang: false, noindex: false, copyrightYear: 2019, builder: 'Wix', emails: /example\.com/.test(body.url) ? ['info@example.com'] : [], psi: { performance: 31, seo: 68, accessibility: 72, bestPractices: 78, lcp: '7.9 s', fcp: '3.1 s', cls: '0.21' }, checkedAt: stamp() };
       },
       async saveLead(row) { const r = { id: nid(), status: 'new', notes: '', owner: null, audit: null, ...row, created_by: uid, created_at: stamp(), updated_at: stamp() }; db.leads = db.leads || []; db.leads.push(r); emit('leads', 'INSERT', r); return r; },
       async updateLead(id, patch) { db.leads = db.leads || []; const i = db.leads.findIndex((l) => l.id === id); const r = { ...db.leads[i], ...patch, updated_at: stamp() }; db.leads[i] = r; emit('leads', 'UPDATE', r); return r; },
@@ -1073,6 +1074,35 @@
   const safeHref = (u) => (/^https?:\/\//i.test(u || '') ? u : null);
   const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return u || ''; } };
   const leadByPlace = (pid) => [...S.leads.values()].find((l) => l.place_id === pid);
+  const EMAIL_RE = /^[^\s@<>()",;:]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,24}$/i;
+  const emailsFor = (site) => { const e = site && S.leadEmails.get(site); return e && e.emails ? e.emails : []; };
+  async function scanEmails(places) {
+    const urls = [...new Set(places.map((p) => p.website).filter((u) => u && !S.leadEmails.has(u)))];
+    urls.forEach((u) => S.leadEmails.set(u, { state: 'loading' }));
+    paintEmails();
+    for (let i = 0; i < urls.length; i += 8) {
+      const batch = urls.slice(i, i + 8);
+      try {
+        const r = await api.scout({ action: 'contacts', urls: batch });
+        batch.forEach((u) => { const x = (r.results || {})[u] || {}; S.leadEmails.set(u, { state: x.error ? 'error' : 'done', emails: x.emails || [] }); });
+      } catch (e) { batch.forEach((u) => S.leadEmails.set(u, { state: 'error', emails: [] })); }
+      paintEmails();
+    }
+  }
+  function emailLine(site) {
+    const el = h('p', { class: 'lead-email fine' });
+    el.dataset.site = site;
+    fillEmail(el);
+    return el;
+  }
+  function fillEmail(el) {
+    const st = S.leadEmails.get(el.dataset.site);
+    const em = st && st.emails ? st.emails : [];
+    if (!st || st.state === 'loading') el.replaceChildren('✉ Looking for an email…');
+    else if (em.length) el.replaceChildren('✉ ', h('a', { href: 'mailto:' + em[0], text: em[0] }), em.length > 1 ? h('span', { text: ` +${em.length - 1} more`, title: em.slice(1).join(', ') }) : null);
+    else el.replaceChildren(st.state === 'error' ? "✉ Couldn't open their website" : '✉ No email on their website');
+  }
+  function paintEmails() { document.querySelectorAll('.lead-email').forEach(fillEmail); }
   const googleUrl = (p) => safeHref(p.maps_url) || 'https://www.google.com/maps/search/?' + new URLSearchParams({ api: '1', query: `${p.name} ${p.address || ''}`.trim() });
   const normUrl = (u) => { u = String(u || '').trim(); if (!u) return ''; if (!/^https?:\/\//i.test(u)) u = 'https://' + u.replace(/^\/+/, ''); try { const x = new URL(u); return /\./.test(x.hostname) ? x.toString() : null; } catch (e) { return null; } };
   const FOOD_BEAUTY = /restaurant|food|kota|take ?away|cafe|coffee|bakery|catering|salon|barber|hair|nail|beauty|spa|lash/i;
@@ -1144,7 +1174,7 @@
     r.issues.forEach((i) => { const k = Object.keys(fix).find((f) => i.title.startsWith(f)); if (k) todo.add(fix[k]); else if (/Slow|faster/.test(i.title)) todo.add('Make the site load in under 3 seconds on a phone'); else if (/out of date/.test(i.title)) todo.add('Refresh the design and content so it looks current'); });
     if (!lead.website) { todo.add('Add one-tap WhatsApp and call buttons'); todo.add('Set up or update your Google Business Profile so the website shows up when people search for you'); }
     [...todo].slice(0, 5).forEach((t) => lines.push(`• ${t}`));
-    lines.push('', `We'd suggest our ${r.pkg} package. We'd love to show you a quick free mock-up first. Would you be open to a 10-minute chat this week?`, '', `${me}`, 'Zyron Studios', 'zyron-studios.netlify.app · wearezyronstudios@gmail.com');
+    lines.push('', `We'd suggest our ${r.pkg} package. We'd love to show you a quick free mock-up first. Would you be open to a 10-minute chat this week?`, '', "If you'd rather not hear from us, just reply \"no thanks\" and we won't contact you again.", '', `${me}`, 'Zyron Studios', 'zyron-studios.netlify.app · wearezyronstudios@gmail.com');
     return lines.join('\n');
   }
 
@@ -1157,20 +1187,23 @@
       const r = await api.scout({ action: 'search', what, where: S.leadQuery.where.trim(), pageToken: more ? S.leadNext : '' });
       S.leadResults = more ? S.leadResults.concat(r.places || []) : (r.places || []);
       S.leadNext = r.nextPageToken || null;
+      setTimeout(() => scanEmails(S.leadResults), 0);
       if (!S.leadResults.length) toast('No businesses found. Try a different search.');
     } catch (e) { toast(errText(e), 'err'); } finally { S.leadBusy = false; renderView(); }
   }
   async function saveLead(place) {
     const have = leadByPlace(place.place_id);
     if (have) return have;
-    const row = { place_id: place.place_id, name: String(place.name).slice(0, 200), address: String(place.address || '').slice(0, 300), phone: String(place.phone || '').slice(0, 40), website: String(place.website || '').slice(0, 500), maps_url: String(place.maps_url || '').slice(0, 500), category: String(place.category || '').slice(0, 80), rating: place.rating, reviews: place.reviews };
+    const row = { place_id: place.place_id, name: String(place.name).slice(0, 200), address: String(place.address || '').slice(0, 300), phone: String(place.phone || '').slice(0, 40), website: String(place.website || '').slice(0, 500), maps_url: String(place.maps_url || '').slice(0, 500), category: String(place.category || '').slice(0, 80), rating: place.rating, reviews: place.reviews, email: String(place.email || emailsFor(place.website)[0] || '').slice(0, 200) };
     const r = await api.saveLead(row); S.leads.set(r.id, r); return r;
   }
   async function auditLead(lead) {
     if (!lead.website) return lead;
     toast('Checking the website. This can take up to a minute…');
     const a = await api.scout({ action: 'audit', url: lead.website });
-    const r = await api.updateLead(lead.id, { audit: a, audited_at: new Date().toISOString() });
+    const patch = { audit: a, audited_at: new Date().toISOString() };
+    if (!lead.email && a.emails && a.emails.length) patch.email = a.emails[0];
+    const r = await api.updateLead(lead.id, patch);
     S.leads.set(r.id, r); return r;
   }
 
@@ -1195,11 +1228,12 @@
     const list = h('div', { class: 'lead-list' }, shown.map((p) => {
       const saved = leadByPlace(p.place_id);
       const site = safeHref(p.website);
-      return h('article', { class: 'lead panel' + (p.website ? '' : ' hot') },
+      return h('article', { class: 'lcard panel' + (p.website ? '' : ' hot') },
         h('div', { class: 'lead-top' }, h('h3', { text: p.name }), p.website ? h('span', { class: 'tag low', text: 'Has website' }) : h('span', { class: 'tag high', text: 'No website listed' })),
         h('p', { class: 'fine', text: [p.category, p.rating ? `${p.rating}★ (${p.reviews || 0})` : ''].filter(Boolean).join(' · ') }),
         h('p', { class: 'fine', text: [p.address, p.phone].filter(Boolean).join(' · ') }),
         site ? h('a', { class: 'lead-site', href: site, target: '_blank', rel: 'noopener noreferrer', text: hostOf(site) }) : null,
+        site ? emailLine(p.website) : null,
         h('div', { class: 'lead-acts' },
           h('button', { class: 'btn sm' + (saved ? '' : ' blue'), type: 'button', text: saved ? 'Open lead' : 'Save lead', onclick: async () => { try { const l = await saveLead(p); openLead(l.id); } catch (e) { toast(errText(e), 'err'); } } }),
           p.website ? h('button', { class: 'btn sm', type: 'button', text: 'Check website', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; b.textContent = 'Checking…'; try { let l = await saveLead(p); l = await auditLead(l); openLead(l.id); } catch (err) { toast(errText(err), 'err'); b.disabled = false; b.textContent = 'Check website'; } } }) : null,
@@ -1207,6 +1241,7 @@
     }));
     const mName = h('input', { type: 'text', id: 'm-name', maxlength: 200, required: true, placeholder: 'Business name' });
     const mSite = h('input', { type: 'text', inputmode: 'url', autocapitalize: 'off', spellcheck: 'false', id: 'm-site', maxlength: 500, placeholder: 'Website, if they have one' });
+    const mEmail = h('input', { type: 'text', inputmode: 'email', autocapitalize: 'off', spellcheck: 'false', id: 'm-email', maxlength: 200, placeholder: 'Email, if you have one' });
     const mPhone = h('input', { type: 'text', inputmode: 'tel', id: 'm-phone', maxlength: 40, placeholder: 'Phone or WhatsApp' });
     const mArea = h('input', { type: 'text', id: 'm-area', maxlength: 300, placeholder: 'Area, e.g. Newton Park' });
     const mCat = h('input', { type: 'text', id: 'm-cat', maxlength: 80, placeholder: 'Type, e.g. Salon' });
@@ -1217,16 +1252,18 @@
         const website = normUrl(mSite.value);
         if (website === null) { mSite.classList.add('bad'); mSite.focus(); return toast("That website address doesn't look right.", 'err'); }
         if (!mName.value.trim()) { mName.focus(); return; }
+        if (mEmail.value.trim() && !EMAIL_RE.test(mEmail.value.trim())) { mEmail.classList.add('bad'); mEmail.focus(); return toast("That email doesn't look right.", 'err'); }
         const b = e.submitter; if (b) b.disabled = true;
         try {
-          let l = await saveLead({ place_id: 'manual:' + crypto.randomUUID(), name: mName.value.trim(), address: mArea.value.trim(), phone: mPhone.value.trim(), website, maps_url: '', category: mCat.value.trim(), rating: null, reviews: null });
-          [mName, mSite, mPhone, mArea, mCat].forEach((i) => { i.value = ''; });
+          let l = await saveLead({ place_id: 'manual:' + crypto.randomUUID(), name: mName.value.trim(), address: mArea.value.trim(), phone: mPhone.value.trim(), website, maps_url: '', category: mCat.value.trim(), rating: null, reviews: null, email: mEmail.value.trim().toLowerCase() });
+          [mName, mSite, mEmail, mPhone, mArea, mCat].forEach((i) => { i.value = ''; });
           openLead(l.id);
           if (l.website) { l = await auditLead(l); openLead(l.id); }
         } catch (err) { toast(errText(err), 'err'); } finally { if (b) b.disabled = false; }
       } },
         h('label', { class: 'field', for: 'm-name' }, h('span', { text: 'Name' }), mName),
         h('label', { class: 'field', for: 'm-site' }, h('span', { text: 'Website' }), mSite),
+        h('label', { class: 'field', for: 'm-email' }, h('span', { text: 'Email' }), mEmail),
         h('label', { class: 'field', for: 'm-phone' }, h('span', { text: 'Phone' }), mPhone),
         h('label', { class: 'field', for: 'm-area' }, h('span', { text: 'Area' }), mArea),
         h('label', { class: 'field', for: 'm-cat' }, h('span', { text: 'Type' }), mCat),
@@ -1259,6 +1296,8 @@
     const status = h('select', { id: 'ld-status', 'aria-label': 'Status' }, LEAD_STATUS.map(([v, t]) => h('option', { value: v, text: t, selected: l.status === v })));
     const owner = h('select', { id: 'ld-owner', 'aria-label': 'Owner' }, h('option', { value: '', text: 'Nobody yet' }), [...S.profiles.values()].map((p) => h('option', { value: p.id, text: p.display_name, selected: l.owner === p.id })));
     const webIn = h('input', { type: 'text', inputmode: 'url', autocapitalize: 'off', spellcheck: 'false', id: 'ld-web', maxlength: 500, value: l.website || '', placeholder: 'Paste their website if you find one' });
+    const mailIn = h('input', { type: 'text', inputmode: 'email', autocapitalize: 'off', spellcheck: 'false', id: 'ld-email', maxlength: 200, value: l.email || '', placeholder: 'Their email address' });
+    const otherMails = (a && a.emails ? a.emails : emailsFor(l.website)).filter((e) => e !== (l.email || ''));
     const notes = h('textarea', { id: 'ld-notes', maxlength: 4000, value: l.notes || '', placeholder: 'Who you spoke to, what they said, next step…' });
     const prop = h('textarea', { id: 'ld-prop', class: 'prop', value: proposal(l), 'aria-label': 'Proposal draft' });
     const ring = (label, v) => h('div', { class: 'ring ' + (v == null ? '' : v < 50 ? 'bad' : v < 90 ? 'mid' : 'good') }, h('b', { text: v == null ? '–' : String(v) }), h('small', { text: label }));
@@ -1267,7 +1306,8 @@
     const body = h('form', { method: 'dialog', onsubmit: async (e) => {
       e.preventDefault();
       try { const w = normUrl(webIn.value); if (w === null) { webIn.classList.add('bad'); webIn.focus(); return toast("That website address doesn't look right.", 'err'); }
-      const patch = { status: status.value, owner: owner.value || null, notes: notes.value.slice(0, 4000) }; if (w !== (l.website || '')) Object.assign(patch, { website: w, audit: null, audited_at: null });
+      const em = mailIn.value.trim().toLowerCase(); if (em && !EMAIL_RE.test(em)) { mailIn.classList.add('bad'); mailIn.focus(); return toast("That email doesn't look right.", 'err'); }
+      const patch = { status: status.value, owner: owner.value || null, notes: notes.value.slice(0, 4000), email: em }; if (w !== (l.website || '')) Object.assign(patch, { website: w, audit: null, audited_at: null });
       const u = await api.updateLead(l.id, patch); S.leads.set(u.id, u); leadDlg.close(); renderView(); toast('Lead saved', 'ok'); } catch (err) { toast(errText(err), 'err'); }
     } },
       h('div', { class: 'modal-head' }, h('h2', { text: l.name }), h('button', { class: 'btn icon ghost', type: 'button', 'aria-label': 'Close', text: '✕', onclick: () => leadDlg.close() })),
@@ -1280,6 +1320,8 @@
           b.disabled = true; b.textContent = 'Checking…';
           try { let cur = S.leads.get(l.id); if (cur.website !== w) { cur = await api.updateLead(l.id, { website: w, audit: null, audited_at: null }); S.leads.set(cur.id, cur); } await auditLead(cur); openLead(l.id); } catch (err) { toast(errText(err), 'err'); b.disabled = false; b.textContent = 'Check website'; }
         } }))),
+      h('label', { class: 'field', for: 'ld-email' }, h('span', { text: 'Email' }), mailIn,
+        otherMails.length ? h('span', { class: 'fine' }, 'Also on their website: ', otherMails.map((e, i) => [i ? ', ' : '', h('button', { class: 'linkish', type: 'button', text: e, onclick: () => { mailIn.value = e; } })])) : null),
       h('div', { class: 'grid2' }, h('label', { class: 'field', for: 'ld-status' }, h('span', { text: 'Status' }), status), h('label', { class: 'field', for: 'ld-owner' }, h('span', { text: 'Owner' }), owner)),
       l.website ? h('section', { class: 'audit' },
         h('div', { class: 'audit-head' }, h('h3', { text: 'Website check' }), a && a.checkedAt ? h('span', { class: 'fine', text: 'Checked ' + fmtDay(a.checkedAt).replace(/^(Today|Yesterday)$/, (m) => m.toLowerCase()) }) : null),
@@ -1289,7 +1331,27 @@
       r.issues.length ? h('section', { class: 'issues' }, h('h3', { text: 'What to pitch' }), h('ol', null, r.issues.slice(0, 6).map((i) => h('li', null, h('b', { text: i.title }), h('span', { text: ' ' + i.why })))), r.notes.map((n) => h('p', { class: 'fine', text: n }))) : null,
       r.pkg ? h('p', { class: 'pkg' }, 'Suggested package: ', h('b', { text: r.pkg })) : null,
       h('div', { class: 'field' }, h('span', { text: 'Proposal draft (edit before sending)' }), prop,
-        h('div', { class: 'lead-acts' }, h('button', { class: 'btn sm blue', type: 'button', text: 'Copy proposal', onclick: async () => { try { await navigator.clipboard.writeText(prop.value); toast('Proposal copied', 'ok'); } catch (e) { prop.select(); toast('Press Ctrl+C to copy'); } } }),
+        h('div', { class: 'lead-acts' }, h('button', { class: 'btn sm blue', type: 'button', text: 'Email proposal', onclick: async (e) => {
+            const to = mailIn.value.trim();
+            if (!EMAIL_RE.test(to)) { mailIn.classList.add('bad'); mailIn.focus(); return toast(to ? "That email doesn't look right." : 'Add their email first.', 'err'); }
+            const cur = S.leads.get(l.id) || l;
+            const btn = e.currentTarget;
+            if ((cur.status !== 'new' || /Emailed proposal/.test(cur.notes || '')) && btn.dataset.armed !== '1') {
+              btn.dataset.armed = '1'; setTimeout(() => { btn.dataset.armed = ''; }, 5000);
+              return toast("This lead has already been contacted. Only send a first cold email once (POPIA). Click again if they replied and asked for it.");
+            }
+            btn.dataset.armed = '';
+            const link = h('a', { href: `mailto:${to}?subject=${encodeURIComponent('A few ideas for ' + l.name + "'s website")}&body=${encodeURIComponent(prop.value)}` });
+            link.click();
+            try {
+              const line = `Emailed proposal to ${to} on ${new Date().toLocaleDateString('en-ZA')}`;
+              const patch = { email: to.toLowerCase(), notes: ((notes.value ? notes.value + '\n' : '') + line).slice(0, 4000) };
+              if (cur.status === 'new') patch.status = 'contacted';
+              const u = await api.updateLead(l.id, patch); S.leads.set(u.id, u);
+              notes.value = u.notes; status.value = u.status;
+            } catch (err) { toast(errText(err), 'err'); }
+          } }),
+          h('button', { class: 'btn sm', type: 'button', text: 'Copy proposal', onclick: async () => { try { await navigator.clipboard.writeText(prop.value); toast('Proposal copied', 'ok'); } catch (e) { prop.select(); toast('Press Ctrl+C to copy'); } } }),
           h('button', { class: 'btn sm ghost', type: 'button', text: 'Rewrite from latest check', onclick: () => { prop.value = proposal(S.leads.get(l.id)); } }))),
       h('label', { class: 'field', for: 'ld-notes' }, h('span', { text: 'Notes' }), notes),
       h('div', { class: 'modal-foot' },
