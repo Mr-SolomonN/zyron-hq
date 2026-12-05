@@ -359,9 +359,8 @@ create policy "members manage own push subscriptions" on public.push_subscriptio
   using (public.is_member() and user_id = (select auth.uid()))
   with check (public.is_member() and user_id = (select auth.uid()));
 -- ============================================================
--- Leads: businesses found with the Leads tab (Google Maps) and
--- the website check results. Google's terms only allow keeping
--- place_id long-term, so refresh other details after ~30 days.
+-- Leads: businesses found with the Leads tab (TomTom search or
+-- added by hand) and the website check results.
 -- ============================================================
 create table if not exists public.leads (
   id uuid primary key default gen_random_uuid(),
@@ -402,4 +401,4 @@ do $$ begin
 end $$;
 -- The Google calls run in the Edge Function supabase/functions/lead-scout
 -- (deploy with: supabase functions deploy lead-scout) so the API key never
--- reaches the browser. It needs the secret GOOGLE_MAPS_API_KEY.
+-- reaches the browser. It needs the secrets TOMTOM_API_KEY and PAGESPEED_API_KEY.

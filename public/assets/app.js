@@ -263,10 +263,10 @@
       async scout(body) {
         await new Promise((r) => setTimeout(r, 500));
         if (body.action === 'search') return { nextPageToken: null, places: [
-          { place_id: 'sp1', name: 'Sample: Mama T Kota Spot', category: 'Restaurant', address: 'Sample address, Summerstrand', phone: '041 000 0001', website: '', maps_url: '', rating: 4.6, reviews: 212 },
-          { place_id: 'sp2', name: 'Sample: Fade Kings Barbers', category: 'Barber shop', address: 'Sample address, Newton Park', phone: '041 000 0002', website: '', maps_url: '', rating: 4.8, reviews: 96 },
-          { place_id: 'sp3', name: 'Sample: Coastal Plumbing', category: 'Plumber', address: 'Sample address, Walmer', phone: '041 000 0003', website: 'https://example.com', maps_url: '', rating: 4.1, reviews: 37 },
-          { place_id: 'sp4', name: 'Sample: Bloom Nail Studio', category: 'Nail salon', address: 'Sample address, Central', phone: '041 000 0004', website: 'http://example.org', maps_url: '', rating: 4.9, reviews: 154 }] };
+          { place_id: 'sp1', name: 'Sample: Mama T Kota Spot', category: 'Restaurant', address: 'Sample address, Summerstrand', phone: '041 000 0001', website: '', maps_url: 'https://www.google.com/maps/search/?api=1&query=Mama+T+Kota+Summerstrand', rating: null, reviews: null },
+          { place_id: 'sp2', name: 'Sample: Fade Kings Barbers', category: 'Barber shop', address: 'Sample address, Newton Park', phone: '041 000 0002', website: '', maps_url: '', rating: null, reviews: null },
+          { place_id: 'sp3', name: 'Sample: Coastal Plumbing', category: 'Plumber', address: 'Sample address, Walmer', phone: '041 000 0003', website: 'https://example.com', maps_url: '', rating: null, reviews: null },
+          { place_id: 'sp4', name: 'Sample: Bloom Nail Studio', category: 'Nail salon', address: 'Sample address, Central', phone: '041 000 0004', website: 'http://example.org', maps_url: '', rating: null, reviews: null }] };
         return { url: body.url, finalUrl: body.url, reachable: true, status: 200, ok: true, ms: 2300, kb: 880, https: body.url.startsWith('https'), mixedContent: false, title: 'Home', titleLength: 4, metaDescription: '',
           viewport: false, h1: 0, images: 14, imagesMissingAlt: 11, ogImage: false, structuredData: false, favicon: true, phoneLink: true, whatsapp: false, emailLink: true, form: false, facebook: true, instagram: false,
           mapEmbed: false, lang: false, noindex: false, copyrightYear: 2019, builder: 'Wix', psi: { performance: 31, seo: 68, accessibility: 72, bestPractices: 78, lcp: '7.9 s', fcp: '3.1 s', cls: '0.21' }, checkedAt: stamp() };
@@ -1073,13 +1073,15 @@
   const safeHref = (u) => (/^https?:\/\//i.test(u || '') ? u : null);
   const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return u || ''; } };
   const leadByPlace = (pid) => [...S.leads.values()].find((l) => l.place_id === pid);
+  const googleUrl = (p) => safeHref(p.maps_url) || 'https://www.google.com/maps/search/?' + new URLSearchParams({ api: '1', query: `${p.name} ${p.address || ''}`.trim() });
+  const normUrl = (u) => { u = String(u || '').trim(); if (!u) return ''; if (!/^https?:\/\//i.test(u)) u = 'https://' + u.replace(/^\/+/, ''); try { const x = new URL(u); return /\./.test(x.hostname) ? x.toString() : null; } catch (e) { return null; } };
   const FOOD_BEAUTY = /restaurant|food|kota|take ?away|cafe|coffee|bakery|catering|salon|barber|hair|nail|beauty|spa|lash/i;
 
   function analyze(lead) {
     const a = lead.audit, issues = [], notes = [];
     const add = (w, title, why) => issues.push({ w, title, why });
     if (!lead.website) {
-      add(60, 'No website', "When people find you on Google there's nowhere to see your prices, menu or work, or to book. Many will pick a competitor who has one.");
+      add(60, 'No website found', "When people search for you there's nowhere to see your prices, menu or work, or to book. Many will pick a competitor who has one.");
     } else if (!a) {
       return { score: null, issues: [], notes: ['Run the website check to see what to improve.'], pkg: null };
     } else if (!a.reachable) {
@@ -1124,14 +1126,14 @@
     const trust = lead.rating ? ` You've already earned ${lead.rating}★ from ${lead.reviews || 'your'} reviews on Google, so people clearly like what you do.` : '';
     const lines = [`Hi ${lead.name} team,`, '', `My name is ${me} from Zyron Studios, a local studio that designs and builds websites, apps and graphics.`];
     if (!lead.website) {
-      lines.push('', `We came across ${lead.name} on Google Maps and noticed you don't have a website yet.${trust} Right now, when someone finds you online, there's nowhere for them to see what you offer, check prices or get in touch in one tap.`);
+      lines.push('', `We came across ${lead.name} and couldn't find a website for you.${trust} Right now, when someone looks you up online, there's nowhere for them to see what you offer, check prices or get in touch in one tap.`);
     } else {
       lines.push('', `We had a look at your website (${hostOf(lead.website)}) and noticed a few things that could be costing you customers:`);
       r.issues.slice(0, 5).forEach((i) => lines.push(`• ${i.title}: ${i.why}`));
     }
     lines.push('', 'What we would do:');
     const fix = {
-      'No website': 'Build a fast, mobile-first website with your services, prices and photos',
+      'No website found': 'Build a fast, mobile-first website with your services, prices and photos',
       'Not built for phones': 'Rebuild the site so it looks and works great on phones',
       'Not secure': 'Move the site to secure hosting with the padlock (HTTPS)',
       'Hard to find on Google': 'Set up your titles, descriptions and Google Business Profile so you show up in local searches',
@@ -1140,7 +1142,7 @@
     };
     const todo = new Set();
     r.issues.forEach((i) => { const k = Object.keys(fix).find((f) => i.title.startsWith(f)); if (k) todo.add(fix[k]); else if (/Slow|faster/.test(i.title)) todo.add('Make the site load in under 3 seconds on a phone'); else if (/out of date/.test(i.title)) todo.add('Refresh the design and content so it looks current'); });
-    if (!lead.website) { todo.add('Add one-tap WhatsApp and call buttons'); todo.add('Connect it to your Google Maps listing so customers find it'); }
+    if (!lead.website) { todo.add('Add one-tap WhatsApp and call buttons'); todo.add('Set up or update your Google Business Profile so the website shows up when people search for you'); }
     [...todo].slice(0, 5).forEach((t) => lines.push(`• ${t}`));
     lines.push('', `We'd suggest our ${r.pkg} package. We'd love to show you a quick free mock-up first. Would you be open to a 10-minute chat this week?`, '', `${me}`, 'Zyron Studios', 'zyron-studios.netlify.app · wearezyronstudios@gmail.com');
     return lines.join('\n');
@@ -1187,24 +1189,50 @@
       h('button', { class: 'btn blue', type: 'submit', disabled: S.leadBusy }, h('span', { svg: ICON.leads }), S.leadBusy ? 'Searching…' : 'Find businesses'));
     const res = S.leadResults;
     const none = res.filter((p) => !p.website).length;
-    const filt = h('div', { class: 'seg', role: 'group', 'aria-label': 'Filter' }, [['all', `All (${res.length})`], ['none', `No website (${none})`], ['has', `Has website (${res.length - none})`]].map(([k, l]) =>
+    const filt = h('div', { class: 'seg', role: 'group', 'aria-label': 'Filter' }, [['all', `All (${res.length})`], ['none', `No website listed (${none})`], ['has', `Has website (${res.length - none})`]].map(([k, l]) =>
       h('button', { type: 'button', 'aria-pressed': String(S.leadFilter === k), text: l, onclick: () => { S.leadFilter = k; renderView(); } })));
     const shown = res.filter((p) => S.leadFilter === 'all' || (S.leadFilter === 'none' ? !p.website : !!p.website));
     const list = h('div', { class: 'lead-list' }, shown.map((p) => {
       const saved = leadByPlace(p.place_id);
-      const maps = safeHref(p.maps_url), site = safeHref(p.website);
+      const site = safeHref(p.website);
       return h('article', { class: 'lead panel' + (p.website ? '' : ' hot') },
-        h('div', { class: 'lead-top' }, h('h3', { text: p.name }), p.website ? h('span', { class: 'tag low', text: 'Has website' }) : h('span', { class: 'tag high', text: 'No website' })),
+        h('div', { class: 'lead-top' }, h('h3', { text: p.name }), p.website ? h('span', { class: 'tag low', text: 'Has website' }) : h('span', { class: 'tag high', text: 'No website listed' })),
         h('p', { class: 'fine', text: [p.category, p.rating ? `${p.rating}★ (${p.reviews || 0})` : ''].filter(Boolean).join(' · ') }),
         h('p', { class: 'fine', text: [p.address, p.phone].filter(Boolean).join(' · ') }),
         site ? h('a', { class: 'lead-site', href: site, target: '_blank', rel: 'noopener noreferrer', text: hostOf(site) }) : null,
         h('div', { class: 'lead-acts' },
           h('button', { class: 'btn sm' + (saved ? '' : ' blue'), type: 'button', text: saved ? 'Open lead' : 'Save lead', onclick: async () => { try { const l = await saveLead(p); openLead(l.id); } catch (e) { toast(errText(e), 'err'); } } }),
           p.website ? h('button', { class: 'btn sm', type: 'button', text: 'Check website', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; b.textContent = 'Checking…'; try { let l = await saveLead(p); l = await auditLead(l); openLead(l.id); } catch (err) { toast(errText(err), 'err'); b.disabled = false; b.textContent = 'Check website'; } } }) : null,
-          maps ? h('a', { class: 'btn sm ghost', href: maps, target: '_blank', rel: 'noopener noreferrer', text: 'Google Maps' }) : null));
+          h('a', { class: 'btn sm ghost', href: googleUrl(p), target: '_blank', rel: 'noopener noreferrer', text: 'Check on Google', title: p.website ? 'See their Google listing' : 'Make sure they really have no website before you pitch' })));
     }));
-    return h('div', null, form,
-      res.length ? h('div', { class: 'toolbar' }, filt, h('span', { class: 'fine', text: 'Results from Google Maps' })) : h('p', { class: 'empty', text: 'Search for a type of business and area. Businesses without a website are flagged in red. Those are your easiest pitches.' }),
+    const mName = h('input', { type: 'text', id: 'm-name', maxlength: 200, required: true, placeholder: 'Business name' });
+    const mSite = h('input', { type: 'text', inputmode: 'url', autocapitalize: 'off', spellcheck: 'false', id: 'm-site', maxlength: 500, placeholder: 'Website, if they have one' });
+    const mPhone = h('input', { type: 'text', inputmode: 'tel', id: 'm-phone', maxlength: 40, placeholder: 'Phone or WhatsApp' });
+    const mArea = h('input', { type: 'text', id: 'm-area', maxlength: 300, placeholder: 'Area, e.g. Newton Park' });
+    const mCat = h('input', { type: 'text', id: 'm-cat', maxlength: 80, placeholder: 'Type, e.g. Salon' });
+    const manual = h('details', { class: 'manual panel' }, h('summary', { text: 'Add a business yourself' }),
+      h('p', { class: 'fine', text: 'Spotted a business on Google Maps, Instagram or the street? Add it here to check its website and get a proposal.' }),
+      h('form', { class: 'manual-form', onsubmit: async (e) => {
+        e.preventDefault();
+        const website = normUrl(mSite.value);
+        if (website === null) { mSite.classList.add('bad'); mSite.focus(); return toast("That website address doesn't look right.", 'err'); }
+        if (!mName.value.trim()) { mName.focus(); return; }
+        const b = e.submitter; if (b) b.disabled = true;
+        try {
+          let l = await saveLead({ place_id: 'manual:' + crypto.randomUUID(), name: mName.value.trim(), address: mArea.value.trim(), phone: mPhone.value.trim(), website, maps_url: '', category: mCat.value.trim(), rating: null, reviews: null });
+          [mName, mSite, mPhone, mArea, mCat].forEach((i) => { i.value = ''; });
+          openLead(l.id);
+          if (l.website) { l = await auditLead(l); openLead(l.id); }
+        } catch (err) { toast(errText(err), 'err'); } finally { if (b) b.disabled = false; }
+      } },
+        h('label', { class: 'field', for: 'm-name' }, h('span', { text: 'Name' }), mName),
+        h('label', { class: 'field', for: 'm-site' }, h('span', { text: 'Website' }), mSite),
+        h('label', { class: 'field', for: 'm-phone' }, h('span', { text: 'Phone' }), mPhone),
+        h('label', { class: 'field', for: 'm-area' }, h('span', { text: 'Area' }), mArea),
+        h('label', { class: 'field', for: 'm-cat' }, h('span', { text: 'Type' }), mCat),
+        h('button', { class: 'btn blue', type: 'submit', text: 'Add lead' })));
+    return h('div', null, form, manual,
+      res.length ? h('div', { class: 'toolbar' }, filt, h('span', { class: 'fine', text: 'Business data © TomTom' })) : h('p', { class: 'empty', text: 'Search for a type of business and an area. Businesses with no website listed get a red border. Tap "Check on Google" to make sure before you pitch, because those are your easiest wins.' }),
       list,
       S.leadNext ? h('button', { class: 'btn', type: 'button', text: 'Load more', disabled: S.leadBusy, onclick: () => runSearch(true) }) : null);
   }
@@ -1216,7 +1244,7 @@
       return h('section', { class: 'col', 'aria-label': label }, h('div', { class: 'col-head' }, label, h('span', { class: 'count', text: String(list.length) })),
         h('div', { class: 'col-list' }, list.length ? list.map((l) => { const r = analyze(l); return h('button', { class: 'card', type: 'button', onclick: () => openLead(l.id) },
           h('h3', { text: l.name }),
-          h('span', { class: 'meta' }, l.website ? h('span', { class: 'tag low', text: hostOf(l.website) }) : h('span', { class: 'tag high', text: 'No website' }),
+          h('span', { class: 'meta' }, l.website ? h('span', { class: 'tag low', text: hostOf(l.website) }) : h('span', { class: 'tag high', text: 'No website listed' }),
             r.score != null ? h('span', { class: 'tag ' + (r.score < 50 ? 'high' : r.score < 80 ? 'medium' : 'low'), text: `Health ${r.score}` }) : null,
             l.owner ? headEl(l.owner, 'xs') : null)); }) : h('p', { class: 'empty', text: '—' })));
     }));
@@ -1230,21 +1258,31 @@
     const r = analyze(l), a = l.audit;
     const status = h('select', { id: 'ld-status', 'aria-label': 'Status' }, LEAD_STATUS.map(([v, t]) => h('option', { value: v, text: t, selected: l.status === v })));
     const owner = h('select', { id: 'ld-owner', 'aria-label': 'Owner' }, h('option', { value: '', text: 'Nobody yet' }), [...S.profiles.values()].map((p) => h('option', { value: p.id, text: p.display_name, selected: l.owner === p.id })));
+    const webIn = h('input', { type: 'text', inputmode: 'url', autocapitalize: 'off', spellcheck: 'false', id: 'ld-web', maxlength: 500, value: l.website || '', placeholder: 'Paste their website if you find one' });
     const notes = h('textarea', { id: 'ld-notes', maxlength: 4000, value: l.notes || '', placeholder: 'Who you spoke to, what they said, next step…' });
     const prop = h('textarea', { id: 'ld-prop', class: 'prop', value: proposal(l), 'aria-label': 'Proposal draft' });
     const ring = (label, v) => h('div', { class: 'ring ' + (v == null ? '' : v < 50 ? 'bad' : v < 90 ? 'mid' : 'good') }, h('b', { text: v == null ? '–' : String(v) }), h('small', { text: label }));
-    const site = safeHref(l.website), maps = safeHref(l.maps_url);
+    const site = safeHref(l.website);
     const checks = a && a.reachable ? [['Secure (HTTPS)', a.https], ['Works on phones', a.viewport], ['WhatsApp button', a.whatsapp], ['Call button', a.phoneLink], ['Search description', !!a.metaDescription], ['Link preview image', a.ogImage], ['Business details for Google', a.structuredData], ['Up to date', !(a.copyrightYear && a.copyrightYear < new Date().getFullYear() - 1)]] : [];
     const body = h('form', { method: 'dialog', onsubmit: async (e) => {
       e.preventDefault();
-      try { const u = await api.updateLead(l.id, { status: status.value, owner: owner.value || null, notes: notes.value.slice(0, 4000) }); S.leads.set(u.id, u); leadDlg.close(); renderView(); toast('Lead saved', 'ok'); } catch (err) { toast(errText(err), 'err'); }
+      try { const w = normUrl(webIn.value); if (w === null) { webIn.classList.add('bad'); webIn.focus(); return toast("That website address doesn't look right.", 'err'); }
+      const patch = { status: status.value, owner: owner.value || null, notes: notes.value.slice(0, 4000) }; if (w !== (l.website || '')) Object.assign(patch, { website: w, audit: null, audited_at: null });
+      const u = await api.updateLead(l.id, patch); S.leads.set(u.id, u); leadDlg.close(); renderView(); toast('Lead saved', 'ok'); } catch (err) { toast(errText(err), 'err'); }
     } },
       h('div', { class: 'modal-head' }, h('h2', { text: l.name }), h('button', { class: 'btn icon ghost', type: 'button', 'aria-label': 'Close', text: '✕', onclick: () => leadDlg.close() })),
       h('p', { class: 'fine', text: [l.category, l.rating ? `${l.rating}★ from ${l.reviews || 0} Google reviews` : '', l.address, l.phone].filter(Boolean).join(' · ') }),
-      h('p', { class: 'lead-links' }, site ? h('a', { href: site, target: '_blank', rel: 'noopener noreferrer', text: 'Website: ' + hostOf(site) }) : h('span', { class: 'tag high', text: 'No website' }), maps ? h('a', { href: maps, target: '_blank', rel: 'noopener noreferrer', text: 'Google Maps' }) : null),
+      h('p', { class: 'lead-links' }, site ? h('a', { href: site, target: '_blank', rel: 'noopener noreferrer', text: 'Website: ' + hostOf(site) }) : h('span', { class: 'tag high', text: 'No website listed' }), h('a', { href: googleUrl(l), target: '_blank', rel: 'noopener noreferrer', text: 'Check on Google' })),
+      h('label', { class: 'field', for: 'ld-web' }, h('span', { text: 'Website' }), h('div', { class: 'web-row' }, webIn,
+        h('button', { class: 'btn sm', type: 'button', text: l.audit ? 'Check again' : 'Check website', onclick: async (e) => {
+          const b = e.currentTarget, w = normUrl(webIn.value);
+          if (!w) { webIn.classList.add('bad'); webIn.focus(); return toast(w === null ? "That website address doesn't look right." : 'Add their website first.', 'err'); }
+          b.disabled = true; b.textContent = 'Checking…';
+          try { let cur = S.leads.get(l.id); if (cur.website !== w) { cur = await api.updateLead(l.id, { website: w, audit: null, audited_at: null }); S.leads.set(cur.id, cur); } await auditLead(cur); openLead(l.id); } catch (err) { toast(errText(err), 'err'); b.disabled = false; b.textContent = 'Check website'; }
+        } }))),
       h('div', { class: 'grid2' }, h('label', { class: 'field', for: 'ld-status' }, h('span', { text: 'Status' }), status), h('label', { class: 'field', for: 'ld-owner' }, h('span', { text: 'Owner' }), owner)),
       l.website ? h('section', { class: 'audit' },
-        h('div', { class: 'audit-head' }, h('h3', { text: 'Website check' }), h('button', { class: 'btn sm', type: 'button', text: a ? 'Check again' : 'Check website', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; b.textContent = 'Checking…'; try { await auditLead(S.leads.get(l.id)); openLead(l.id); } catch (err) { toast(errText(err), 'err'); b.disabled = false; b.textContent = 'Check website'; } } })),
+        h('div', { class: 'audit-head' }, h('h3', { text: 'Website check' }), a && a.checkedAt ? h('span', { class: 'fine', text: 'Checked ' + fmtDay(a.checkedAt).replace(/^(Today|Yesterday)$/, (m) => m.toLowerCase()) }) : null),
         a ? h('div', { class: 'rings' }, ring('Health', r.score), ring('Speed', a.psi && a.psi.performance), ring('Google SEO', a.psi && a.psi.seo), ring('Access', a.psi && a.psi.accessibility)) : h('p', { class: 'fine', text: 'Not checked yet.' }),
         a && !a.psi && a.reachable ? h('p', { class: 'fine', text: "Google's speed test didn't respond this time, so speed scores are missing." }) : null,
         checks.length ? h('ul', { class: 'checks' }, checks.map(([t, ok]) => h('li', { class: ok ? 'ok' : 'no' }, h('span', { text: ok ? '✓' : '✗' }), t))) : null) : null,

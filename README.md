@@ -14,7 +14,7 @@ public/                  the website (Netlify publishes this folder)
   assets/vendor/         Supabase's official JS library (self-hosted)
   _headers               security headers (Netlify reads this)
 supabase/schema.sql      database tables, security rules and file storage
-supabase/functions/lead-scout/   server code for the Leads tab (Google Maps search + website check)
+supabase/functions/lead-scout/   server code for the Leads tab (TomTom search + website check)
 netlify.toml             tells Netlify to publish /public
 ```
 
@@ -38,17 +38,23 @@ netlify.toml             tells Netlify to publish /public
 ### 3. Each crew member
 Open the HQ link → **Create account** with an email that's on the list → confirm the email Supabase sends → sign in → build your character → you're in.
 
-### 4. Turn on the Leads tab (Google Maps)
-The Leads tab searches Google Maps for businesses, flags the ones with no website, checks the websites of the rest, and writes a proposal draft. It needs a Google API key, which stays on the server and never reaches the browser.
-1. Go to **console.cloud.google.com**, create a project (e.g. "Zyron Leads") and add a billing account. Google asks for a card, but the free allowance covers normal use (see below).
-2. Open **APIs & Services → Library** and enable **Places API (New)** and **PageSpeed Insights API**.
-3. Open **APIs & Services → Credentials → Create credentials → API key**. Click the key, and under **API restrictions** choose **Restrict key** and tick only those two APIs. Save.
-4. Set a spending cap: **Billing → Budgets & alerts**, create a budget of e.g. R100 with email alerts. Also, in **APIs & Services → Places API (New) → Quotas**, you can cap Text Search requests per day (e.g. 30).
-5. In Supabase, go to **Edge Functions → Secrets** and add `GOOGLE_MAPS_API_KEY` with the key. That's it, because the `lead-scout` function is already deployed.
+### 4. Turn on the Leads tab (free, no card needed)
+The Leads tab finds local businesses, flags the ones with no website listed, checks the websites of the rest, and writes a proposal draft. It uses two free keys, which stay on the server and never reach the browser.
 
-**Cost:** each search page (up to 20 businesses) is one Google "Text Search Enterprise" request. Google gives 1,000 of those free every month, then charges about $35 per 1,000. The website check uses PageSpeed Insights, which is free. If you click **Load more**, that's another request.
+**TomTom key (finding businesses):**
+1. Sign up at **developer.tomtom.com** (no card needed).
+2. Open your **Dashboard → Keys**. A key called "My first API key" is already there. Copy it.
 
-**Google's rules:** keep the "Results from Google Maps" label, don't copy Google's data into other lists or spreadsheets, and only keep saved business details for about 30 days before refreshing them. Saved leads keep the Google place ID, which is allowed.
+**Google PageSpeed key (website checks):**
+1. Go to **console.cloud.google.com** and create a project, e.g. "Zyron Leads". **Skip the billing prompt**, because PageSpeed is free.
+2. Open **APIs & Services → Library**, search for **PageSpeed Insights API** and click **Enable**.
+3. Open **APIs & Services → Credentials → Create credentials → API key** and copy it. Click the key, choose **Restrict key** under API restrictions, tick only **PageSpeed Insights API**, and save.
+
+**Put both keys in Supabase:** go to **Edge Functions → Secrets → Add new secret** and add `TOMTOM_API_KEY` and `PAGESPEED_API_KEY`. The `lead-scout` function is already deployed.
+
+**Limits:** TomTom gives 2,500 free business searches a month (each search or "Load more" uses one). When they run out, searches stop until next month and nothing is charged. PageSpeed allows 25,000 checks a day.
+
+**Good to know:** "No website listed" means TomTom doesn't know of one, not that the business definitely has none. Always tap **Check on Google** before pitching. If you find their site, paste it into the lead's **Website** box and click **Check website**. You can also **Add a business yourself** for anything you spot on Google Maps, Instagram or the street.
 
 ## Day to day
 - **Add someone:** in Supabase **SQL Editor**, run `insert into public.allowed_emails values ('new.person@email.com');`
@@ -57,7 +63,7 @@ The Leads tab searches Google Maps for businesses, flags the ones with no websit
 - **Chat:** four channels (#important for announcements, #general, #clients, #ideas). Enter sends, Shift+Enter adds a new line. You can attach images and files.
 - **Arcade:** two minigames, Star Catch (your character catches falling stars) and Chrome Snake, with live crew high-score boards.
 - **Crew tags:** people listed in `hq_admins` (MrNyangulu to start) can add or remove tags like "Lead dev" on anyone's Crew card. To give someone else tag rights, run `insert into public.hq_admins values ('their@email.com');`
-- **Leads:** search e.g. "salons" in "Summerstrand". Businesses without a website get a red border. These are your easiest pitches. Click **Check website** on the others to get speed, Google and mobile scores, a plain-English list of problems, a suggested package and a proposal you can copy and edit. Save leads to the **Pipeline** and move them from New → Contacted → Proposal sent → Won/Lost, with an owner and notes.
+- **Leads:** search e.g. "salons" in "Summerstrand". Businesses with no website listed get a red border. Tap **Check on Google** to confirm, then pitch them. Click **Check website** on the others to get speed, Google and mobile scores, a plain-English list of problems, a suggested package and a proposal you can copy and edit. Save leads to the **Pipeline** and move them from New → Contacted → Proposal sent → Won/Lost, with an owner and notes.
 - **Files:** drop anything up to 25 MB and link it to a task. Files are private: links expire after an hour and only work for signed-in crew.
 
 ## Good to know
@@ -71,7 +77,7 @@ The Leads tab searches Google Maps for businesses, flags the ones with no websit
 - The file bucket is private. Each person uploads into their own folder, and downloads use short-lived signed links.
 - Everything people type is shown as text, never as code (no HTML injection). Characters are drawn only from a fixed list of options.
 - A strict Content Security Policy allows only this site's own scripts and Supabase. There are no trackers or third-party scripts, the site can't be embedded in other sites, and search engines are told not to index it.
-- The Google key lives only in a Supabase secret. The `lead-scout` function checks that the caller is signed in and on the crew list before it does anything, and the website check refuses private and internal addresses, so it can't be used to probe other systems.
+- The TomTom and PageSpeed keys live only in Supabase secrets. The `lead-scout` function checks that the caller is signed in and on the crew list before it does anything, and the website check refuses private and internal addresses, so it can't be used to probe other systems.
 
 ## Notifications, tagging, voice notes and street cred
 - **Notifications:** the first time someone opens HQ they get a "Turn on notifications" bar. Messages, @tags and #important posts notify them whenever HQ is open or in the background. On iPhone, notifications only work after **Share → Add to Home Screen** and opening HQ from the Home Screen (iOS 16.4 or newer).

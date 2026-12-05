@@ -1,10 +1,10 @@
-// Zyron HQ lead scout: finds businesses on Google Maps and audits their websites.
-// Secrets (Supabase > Edge Functions > Secrets): GOOGLE_MAPS_API_KEY, optional PAGESPEED_API_KEY.
+// Zyron HQ lead scout: finds local businesses with TomTom (free, no card) and audits their websites.
+// Secrets (Supabase > Edge Functions > Secrets): TOMTOM_API_KEY and PAGESPEED_API_KEY (both free).
 // Only signed-in crew members (on allowed_emails) can call it.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
-const MAPS_KEY = Deno.env.get("GOOGLE_MAPS_API_KEY") ?? "";
-const PSI_KEY = Deno.env.get("PAGESPEED_API_KEY") ?? MAPS_KEY;
+const TT_KEY = Deno.env.get("TOMTOM_API_KEY") ?? "";
+const PSI_KEY = Deno.env.get("PAGESPEED_API_KEY") ?? "";
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -33,42 +33,50 @@ Deno.serve(async (req) => {
   }
 });
 
+async function tt(path: string, params: Record<string, string>) {
+  const qs = new URLSearchParams({ key: TT_KEY, countrySet: "ZA", language: "en-GB", ...params });
+  const res = await fetch(`https://api.tomtom.com/search/2/${path}?${qs}`);
+  if (res.status === 403 || res.status === 429) throw new Error("TomTom's free monthly searches are used up, or the key isn't valid.");
+  if (!res.ok) throw new Error(`TomTom search failed (${res.status})`);
+  return await res.json();
+}
+
+const PAGE = 50;
 async function search(what: string, where: string, pageToken: string) {
-  if (!MAPS_KEY) throw new Error("The Google Maps key isn't set up yet (GOOGLE_MAPS_API_KEY).");
+  if (!TT_KEY) throw new Error("The TomTom key isn't set up yet (TOMTOM_API_KEY).");
   if (!what) throw new Error("Type what kind of business to look for.");
-  const res = await fetch("https://places.googleapis.com/v1/places:searchText", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Goog-Api-Key": MAPS_KEY,
-      "X-Goog-FieldMask": [
-        "places.id", "places.displayName", "places.formattedAddress", "places.websiteUri",
-        "places.nationalPhoneNumber", "places.rating", "places.userRatingCount", "places.googleMapsUri",
-        "places.businessStatus", "places.primaryTypeDisplayName", "nextPageToken",
-      ].join(","),
-    },
-    body: JSON.stringify({
-      textQuery: where ? `${what} in ${where}` : what,
-      regionCode: "ZA", languageCode: "en", pageSize: 20,
-      ...(pageToken ? { pageToken } : {}),
-    }),
+  const ofs = Math.max(0, Math.min(1900, parseInt(pageToken || "0", 10) || 0));
+  const geo: Record<string, string> = {};
+  if (where) {
+    // Geocoding has its own free allowance, so it doesn't use up searches.
+    const g = await tt(`geocode/${encodeURIComponent(where)}.json`, { limit: "1" });
+    const r = g.results?.[0];
+    if (!r?.position) throw new Error(`Couldn't find "${where}". Try a suburb or city name.`);
+    const big = ["Municipality", "CountrySecondarySubdivision", "CountrySubdivision"].includes(r.entityType);
+    Object.assign(geo, { lat: String(r.position.lat), lon: String(r.position.lon), radius: big ? "25000" : "6000" });
+  }
+  const d = await tt(`poiSearch/${encodeURIComponent(what)}.json`, { limit: String(PAGE), ofs: String(ofs), ...geo });
+  const places = (d.results ?? []).filter((r: any) => r.poi?.name).map((r: any) => {
+    const a = r.address ?? {};
+    const area = [a.municipalitySubdivision, a.municipality].filter(Boolean).join(", ");
+    const cls = r.poi.classifications?.[0]?.names?.find((n: any) => /^en/i.test(n.nameLocale))?.name ?? r.poi.categories?.[0] ?? "";
+    const name = String(r.poi.name);
+    const web = String(r.poi.url ?? "").trim();
+    return {
+      place_id: "tt:" + r.id,
+      name,
+      address: a.freeformAddress ?? "",
+      phone: r.poi.phone ?? "",
+      website: web && !/^https?:\/\//i.test(web) ? `https://${web.replace(/^\/+/, "")}` : web,
+      maps_url: "https://www.google.com/maps/search/?" + new URLSearchParams({ api: "1", query: `${name} ${area || a.freeformAddress || ""}`.trim() }),
+      category: cls ? cls.charAt(0).toUpperCase() + cls.slice(1).toLowerCase() : "",
+      rating: null,
+      reviews: null,
+    };
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data?.error?.message || `Google Maps search failed (${res.status})`);
-  const places = (data.places ?? [])
-    .filter((p: any) => p.businessStatus !== "CLOSED_PERMANENTLY")
-    .map((p: any) => ({
-      place_id: p.id,
-      name: p.displayName?.text ?? "Unnamed business",
-      address: p.formattedAddress ?? "",
-      phone: p.nationalPhoneNumber ?? "",
-      website: p.websiteUri ?? "",
-      maps_url: p.googleMapsUri ?? "",
-      category: p.primaryTypeDisplayName?.text ?? "",
-      rating: p.rating ?? null,
-      reviews: p.userRatingCount ?? null,
-    }));
-  return { places, nextPageToken: data.nextPageToken ?? null };
+  const total = d.summary?.totalResults ?? 0;
+  const next = ofs + PAGE;
+  return { places, nextPageToken: next < total && next <= 1900 && places.length ? String(next) : null };
 }
 
 function safeUrl(raw: string): URL {
