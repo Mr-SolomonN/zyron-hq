@@ -262,7 +262,7 @@
       async savePush() {},
       async scout(body) {
         await new Promise((r) => setTimeout(r, 500));
-        if (body.action === 'contacts') return { results: Object.fromEntries(body.urls.map((u) => [u, { emails: /example\.com/.test(u) ? ['info@example.com', 'owner@gmail.com'] : [] }])) };
+        if (body.action === 'contacts') return { results: Object.fromEntries(body.urls.map((u) => [u, /example\.com/.test(u) ? { emails: ['info@example.com', 'owner@gmail.com'] } : { emails: [], facebook: 'https://www.facebook.com/example' }])) };
         if (body.action === 'search') return { nextPageToken: null, places: [
           { place_id: 'sp1', name: 'Sample: Mama T Kota Spot', category: 'Restaurant', address: 'Sample address, Summerstrand', phone: '041 000 0001', website: '', maps_url: 'https://www.google.com/maps/search/?api=1&query=Mama+T+Kota+Summerstrand', rating: null, reviews: null },
           { place_id: 'sp2', name: 'Sample: Fade Kings Barbers', category: 'Barber shop', address: 'Sample address, Newton Park', phone: '041 000 0002', website: '', maps_url: '', rating: null, reviews: null },
@@ -1084,7 +1084,7 @@
       const batch = urls.slice(i, i + 8);
       try {
         const r = await api.scout({ action: 'contacts', urls: batch });
-        batch.forEach((u) => { const x = (r.results || {})[u] || {}; S.leadEmails.set(u, { state: x.error ? 'error' : 'done', emails: x.emails || [] }); });
+        batch.forEach((u) => { const x = (r.results || {})[u] || {}; S.leadEmails.set(u, { state: x.error ? 'error' : x.blocked ? 'blocked' : 'done', emails: x.emails || [], facebook: safeHref(x.facebook), instagram: safeHref(x.instagram) }); });
       } catch (e) { batch.forEach((u) => S.leadEmails.set(u, { state: 'error', emails: [] })); }
       paintEmails();
     }
@@ -1100,7 +1100,11 @@
     const em = st && st.emails ? st.emails : [];
     if (!st || st.state === 'loading') el.replaceChildren('✉ Looking for an email…');
     else if (em.length) el.replaceChildren('✉ ', h('a', { href: 'mailto:' + em[0], text: em[0] }), em.length > 1 ? h('span', { text: ` +${em.length - 1} more`, title: em.slice(1).join(', ') }) : null);
-    else el.replaceChildren(st.state === 'error' ? "✉ Couldn't open their website" : '✉ No email on their website');
+    else {
+      const socials = [st.facebook && h('a', { href: st.facebook, target: '_blank', rel: 'noopener noreferrer', text: 'Facebook' }), st.instagram && h('a', { href: st.instagram, target: '_blank', rel: 'noopener noreferrer', text: 'Instagram' })].filter(Boolean);
+      const msg = st.state === 'error' ? "✉ Couldn't open their website" : st.state === 'blocked' ? '✉ Their site blocks automatic checks. Open it to look' : '✉ No email on their website';
+      el.replaceChildren(msg, socials.length ? ' · try ' : '', ...socials.flatMap((a, i) => (i ? [' or ', a] : [a])));
+    }
   }
   function paintEmails() { document.querySelectorAll('.lead-email').forEach(fillEmail); }
   const googleUrl = (p) => safeHref(p.maps_url) || 'https://www.google.com/maps/search/?' + new URLSearchParams({ api: '1', query: `${p.name} ${p.address || ''}`.trim() });
@@ -1321,6 +1325,8 @@
           try { let cur = S.leads.get(l.id); if (cur.website !== w) { cur = await api.updateLead(l.id, { website: w, audit: null, audited_at: null }); S.leads.set(cur.id, cur); } await auditLead(cur); openLead(l.id); } catch (err) { toast(errText(err), 'err'); b.disabled = false; b.textContent = 'Check website'; }
         } }))),
       h('label', { class: 'field', for: 'ld-email' }, h('span', { text: 'Email' }), mailIn,
+        !l.email && !otherMails.length && (safeHref(a && a.facebookUrl) || safeHref(a && a.instagramUrl) || (S.leadEmails.get(l.website) || {}).facebook)
+          ? h('span', { class: 'fine' }, 'No email on their website. Try ', [safeHref(a && a.facebookUrl) || (S.leadEmails.get(l.website) || {}).facebook, safeHref(a && a.instagramUrl) || (S.leadEmails.get(l.website) || {}).instagram].map((u, i) => u ? [i ? 'or ' : null, h('a', { href: u, target: '_blank', rel: 'noopener noreferrer', text: i ? 'Instagram ' : 'Facebook ' })] : null), 'and paste it here.') : null,
         otherMails.length ? h('span', { class: 'fine' }, 'Also on their website: ', otherMails.map((e, i) => [i ? ', ' : '', h('button', { class: 'linkish', type: 'button', text: e, onclick: () => { mailIn.value = e; } })])) : null),
       h('div', { class: 'grid2' }, h('label', { class: 'field', for: 'ld-status' }, h('span', { text: 'Status' }), status), h('label', { class: 'field', for: 'ld-owner' }, h('span', { text: 'Owner' }), owner)),
       l.website ? h('section', { class: 'audit' },

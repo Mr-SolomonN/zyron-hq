@@ -93,12 +93,17 @@ function safeUrl(raw: string): URL {
   return u;
 }
 
-async function fetchPage(u: URL) {
+const BROWSER_HEADERS = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+  "Accept-Language": "en-ZA,en;q=0.9",
+};
+async function fetchPage(u: URL, timeoutMs = 12000) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 12000);
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   const t0 = Date.now();
   try {
-    const res = await fetch(u, { redirect: "follow", signal: ctrl.signal, headers: { "User-Agent": "Mozilla/5.0 (compatible; ZyronLeadScout/1.0)", "Accept": "text/html" } });
+    const res = await fetch(u, { redirect: "follow", signal: ctrl.signal, headers: BROWSER_HEADERS });
     const reader = res.body?.getReader();
     const chunks: Uint8Array[] = [];
     let size = 0;
@@ -141,7 +146,9 @@ const JUNK_EMAIL = /\.(?:png|jpe?g|gif|webp|svg|css|js)$|@(?:[\w.-]*\.)?(?:examp
 function decodeEntities(s: string) {
   return s.replace(/&#(\d+);/g, (_, d) => String.fromCharCode(Number(d)))
     .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
-    .replace(/&commat;/gi, "@").replace(/&period;/gi, ".");
+    .replace(/&commat;/gi, "@").replace(/&period;/gi, ".")
+    .replace(/\\u0040/gi, "@").replace(/\\u002e/gi, ".")
+    .replace(/\s*[\[(]\s*at\s*[\])]\s*/gi, "@").replace(/\s*[\[(]\s*dot\s*[\])]\s*/gi, ".");
 }
 function cfDecode(hex: string) { // Cloudflare hides emails as data-cfemail="..."
   const k = parseInt(hex.slice(0, 2), 16);
@@ -162,40 +169,67 @@ function extractEmails(html: string, host: string): string[] {
     .sort((x, y) => Number(own(y)) - Number(own(x)))
     .slice(0, 5);
 }
-function findContactUrl(html: string, base: URL): URL | null {
+function contactUrls(html: string, base: URL): URL[] {
   const home = base.hostname.replace(/^www\./, "");
+  const out = new Map<string, URL>();
   for (const m of html.matchAll(/<a\b[^>]*?href=["']([^"'#]+)["'][^>]*>([\s\S]{0,300}?)<\/a>/gi)) {
-    if (!/contact|get-in-touch|reach-us/i.test(m[1] + " " + m[2].replace(/<[^>]+>/g, " "))) continue;
+    if (out.size >= 2) break;
+    if (!/contact|get-in-touch|reach-us|enquir/i.test(m[1] + " " + m[2].replace(/<[^>]+>/g, " "))) continue;
     try {
       const u = new URL(decodeEntities(m[1]), base);
       if (!/^https?:$/.test(u.protocol) || u.hostname.replace(/^www\./, "") !== home) continue;
-      return safeUrl(u.toString());
+      const safe = safeUrl(u.toString());
+      if (safe.pathname !== base.pathname) out.set(safe.pathname, safe);
     } catch { continue; }
   }
-  return null;
+  if (!out.size) for (const path of ["/contact-us", "/contact"]) out.set(path, new URL(path, base.origin));
+  return [...out.values()];
 }
+function socialLinks(html: string) {
+  const fb = html.match(/https?:\/\/(?:www\.|m\.|web\.)?facebook\.com\/(?!sharer|share|plugins|dialog|tr[/?]|login|policies|policy|privacy|help|groups\/?["'])[A-Za-z0-9.\-_/%]+/i)?.[0] ?? null;
+  const ig = html.match(/https?:\/\/(?:www\.)?instagram\.com\/(?!p\/|explore|accounts|reel)[A-Za-z0-9._]+/i)?.[0] ?? null;
+  return { facebook: fb && fb.length <= 200 ? fb : null, instagram: ig && ig.length <= 200 ? ig : null };
+}
+const isBlocked = (p: { status: number; html: string }) =>
+  [401, 403, 429, 503].includes(p.status) || /<title>\s*(?:just a moment|attention required|access denied|403 forbidden)/i.test(p.html.slice(0, 5000));
 async function contactsFor(html: string, finalUrl: string) {
   const base = new URL(finalUrl);
   let emails = extractEmails(html, base.hostname);
+  const social = socialLinks(html);
   let contactPage: string | null = null;
+  let tried = 0;
   if (!emails.length) {
-    const c = findContactUrl(html, base);
-    if (c) {
-      contactPage = c.toString();
-      const p = await fetchPage(c).catch(() => null);
-      if (p) emails = extractEmails(p.html, base.hostname);
+    const pages = contactUrls(html, base);
+    tried = pages.length;
+    const got = await Promise.all(pages.map((u) => fetchPage(u, 8000).then((p) => ({ u, p })).catch(() => null)));
+    for (const g of got) {
+      if (!g || !g.p.ok) continue;
+      const found = extractEmails(g.p.html, base.hostname);
+      if (!social.facebook || !social.instagram) { const s2 = socialLinks(g.p.html); social.facebook ||= s2.facebook; social.instagram ||= s2.instagram; }
+      if (found.length && !emails.length) { emails = found; contactPage = g.u.toString(); }
     }
   }
-  return { emails, contactPage };
+  return { emails, contactPage, tried, ...social };
 }
 async function contacts(urls: string[]) {
-  const results: Record<string, { emails: string[]; error?: string }> = {};
+  const results: Record<string, { emails: string[]; error?: string; blocked?: boolean; facebook?: string | null; instagram?: string | null }> = {};
   await Promise.all(urls.filter(Boolean).map(async (raw) => {
+    let host = raw;
     try {
-      const page = await fetchPage(safeUrl(raw));
-      results[raw] = { emails: (await contactsFor(page.html, page.finalUrl || raw)).emails };
-    } catch {
+      const u = safeUrl(raw); host = u.hostname;
+      const page = await fetchPage(u);
+      if (isBlocked(page)) {
+        results[raw] = { emails: [], blocked: true };
+        console.log(JSON.stringify({ host, status: page.status, blocked: true }));
+        return;
+      }
+      const c = await contactsFor(page.html, page.finalUrl || raw);
+      results[raw] = { emails: c.emails, facebook: c.facebook, instagram: c.instagram };
+      // No addresses in the logs, only counts.
+      console.log(JSON.stringify({ host, status: page.status, kb: Math.round(page.bytes / 1024), emails: c.emails.length, extraPages: c.tried, fb: !!c.facebook, ig: !!c.instagram }));
+    } catch (e) {
       results[raw] = { emails: [], error: "Couldn't open the website" };
+      console.log(JSON.stringify({ host, error: String((e as Error)?.message || e).slice(0, 80) }));
     }
   }));
   return { results };
@@ -206,7 +240,7 @@ async function audit(raw: string) {
   const psiP = pagespeed(u.toString());
   const page = await fetchPage(u).catch((e) => ({ error: String(e?.message || e) }));
   if ("error" in page) return { url: u.toString(), reachable: false, error: "The website didn't load", psi: await psiP, emails: [], checkedAt: new Date().toISOString() };
-  const found = await contactsFor(page.html, page.finalUrl || u.toString()).catch(() => ({ emails: [] as string[], contactPage: null }));
+  const found = await contactsFor(page.html, page.finalUrl || u.toString()).catch(() => ({ emails: [] as string[], contactPage: null, facebook: null, instagram: null }));
   const psi = await psiP;
   const html = page.html;
   const low = html.toLowerCase();
@@ -239,7 +273,7 @@ async function audit(raw: string) {
     noindex: /<meta[^>]+name=["']robots["'][^>]*noindex/i.test(html),
     copyrightYear: years.length ? Math.max(...years) : null,
     builder,
-    emails: found.emails, contactPage: found.contactPage,
+    emails: found.emails, contactPage: found.contactPage, facebookUrl: found.facebook, instagramUrl: found.instagram, blocked: isBlocked(page),
     psi,
     checkedAt: new Date().toISOString(),
   };
