@@ -1125,8 +1125,10 @@
       if (a.status >= 400) add(50, `Website shows an error (${a.status})`, 'Visitors see an error page instead of the business.');
       if (a.noindex) add(25, 'Hidden from Google', 'The site tells Google not to list it, so it never shows up in searches.');
       if (!a.viewport) add(20, 'Not built for phones', 'Most customers browse on their phone, and this site shows the desktop layout shrunk down, which is hard to read and tap.');
-      if (p.performance != null && p.performance < 50) add(20, `Slow on phones (${p.performance}/100)`, `The main content takes ${p.lcp || 'several seconds'} to show on a phone. Many visitors leave before it loads.`);
-      else if (p.performance != null && p.performance < 90) add(8, `Could be faster on phones (${p.performance}/100)`, `The main content takes ${p.lcp || 'a few seconds'} to appear on a phone.`);
+      const testNote = (lcp) => `In Google's mobile speed test, which copies a budget phone on slow mobile data, the main content took ${lcp} to finish loading${p.fcp ? ` (something first appears after ${p.fcp})` : ''}. On fast Wi-Fi it feels quicker, but many customers browse on mobile data.`;
+      if (p.performance != null && p.performance < 50) add(20, `Slow on phones (${p.performance}/100 in Google's test)`, p.lcp ? testNote(p.lcp) : "Google's mobile speed test rates it as slow, so many visitors on mobile data may give up before it loads.");
+      else if (p.performance != null && p.performance < 90) add(8, `Could be faster on phones (${p.performance}/100 in Google's test)`, p.lcp ? testNote(p.lcp) : "Google's mobile speed test says there's room to speed it up.");
+      if (p.cls != null && parseFloat(p.cls) > 0.25) add(10, 'Page jumps around while loading', 'Text and buttons shift as images load, so people lose their place or tap the wrong thing.');
       if (!a.https) add(15, 'Not secure', 'There is no padlock, so browsers warn visitors the site is "Not secure", which scares off customers.');
       if (a.mixedContent) add(5, 'Mixed secure and insecure files', 'Parts of the page load insecurely, which can trigger browser warnings.');
       if ((p.seo != null && p.seo < 80) || !a.title || !a.metaDescription) {
@@ -1175,7 +1177,7 @@
       'No WhatsApp button': 'Add a one-tap WhatsApp button and a simple order or booking page'
     };
     const todo = new Set();
-    r.issues.forEach((i) => { const k = Object.keys(fix).find((f) => i.title.startsWith(f)); if (k) todo.add(fix[k]); else if (/Slow|faster/.test(i.title)) todo.add('Make the site load in under 3 seconds on a phone'); else if (/out of date/.test(i.title)) todo.add('Refresh the design and content so it looks current'); });
+    r.issues.forEach((i) => { const k = Object.keys(fix).find((f) => i.title.startsWith(f)); if (k) todo.add(fix[k]); else if (/Slow|faster/.test(i.title)) todo.add('Make the site load in under 3 seconds on a phone'); else if (/jumps around/.test(i.title)) todo.add('Stop the page jumping around while it loads'); else if (/out of date/.test(i.title)) todo.add('Refresh the design and content so it looks current'); });
     if (!lead.website) { todo.add('Add one-tap WhatsApp and call buttons'); todo.add('Set up or update your Google Business Profile so the website shows up when people search for you'); }
     [...todo].slice(0, 5).forEach((t) => lines.push(`• ${t}`));
     lines.push('', `We'd suggest our ${r.pkg} package. We'd love to show you a quick free mock-up first. Would you be open to a 10-minute chat this week?`, '', "If you'd rather not hear from us, just reply \"no thanks\" and we won't contact you again.", '', `${me}`, 'Zyron Studios', 'zyron-studios.netlify.app · wearezyronstudios@gmail.com');
@@ -1331,7 +1333,7 @@
       h('div', { class: 'grid2' }, h('label', { class: 'field', for: 'ld-status' }, h('span', { text: 'Status' }), status), h('label', { class: 'field', for: 'ld-owner' }, h('span', { text: 'Owner' }), owner)),
       l.website ? h('section', { class: 'audit' },
         h('div', { class: 'audit-head' }, h('h3', { text: 'Website check' }), a && a.checkedAt ? h('span', { class: 'fine', text: 'Checked ' + fmtDay(a.checkedAt).replace(/^(Today|Yesterday)$/, (m) => m.toLowerCase()) }) : null),
-        a ? h('div', { class: 'rings' }, ring('Health', r.score), ring('Speed', a.psi && a.psi.performance), ring('Google SEO', a.psi && a.psi.seo), ring('Access', a.psi && a.psi.accessibility)) : h('p', { class: 'fine', text: 'Not checked yet.' }),
+        a ? h('div', { class: 'rings' }, ring('Health', r.score), ring('Speed test', a.psi && a.psi.performance), ring('Google SEO', a.psi && a.psi.seo), ring('Access', a.psi && a.psi.accessibility)) : h('p', { class: 'fine', text: 'Not checked yet.' }),
         a && !a.psi && a.reachable ? h('p', { class: 'fine', text: "Google's speed test didn't respond this time, so speed scores are missing." }) : null,
         checks.length ? h('ul', { class: 'checks' }, checks.map(([t, ok]) => h('li', { class: ok ? 'ok' : 'no' }, h('span', { text: ok ? '✓' : '✗' }), t))) : null) : null,
       r.issues.length ? h('section', { class: 'issues' }, h('h3', { text: 'What to pitch' }), h('ol', null, r.issues.slice(0, 6).map((i) => h('li', null, h('b', { text: i.title }), h('span', { text: ' ' + i.why })))), r.notes.map((n) => h('p', { class: 'fine', text: n }))) : null,
